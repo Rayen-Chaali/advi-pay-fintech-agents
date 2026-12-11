@@ -1,162 +1,103 @@
-
-# orchestrator.py
-
 import re
-
 from decimal import Decimal, InvalidOperation
 
-from database import (
-    journaliser_evenement,
-    CATALOGUE_FICTIF
+from agents.intelligence_agent import analyze_intent, fallback_mock_intel
+from agents.sales_agent import format_price, generate_sales_reply
+from agents.security_agent import assess_security, check_offer, normalize_text
+from budget import parse_budget
+from consent import confirm_order, explicit_group_confirmation
+from database import CATALOG, log_event
+from order import (
+    build_order,
+    eligible_offers,
+    format_amount,
+    get_quantity,
+    mentions_quantity,
+    order_summary,
+    parse_order_quantity,
 )
 
-from budget import extraire_budget
-
-from commande import (
-    obtenir_quantite,
-    extraire_quantite_commandee,
-    contient_indication_quantite,
-    offres_compatibles,
-    construire_commande,
-    recapitulatif_commande,
-    formater_montant
-)
-
-from consentement import (
-    confirmation_collective_explicite,
-    creer_commande_confirmee
-)
-
-from agents.sales_agent import (
-    generer_reponse_commerciale,
-    formater_prix
-)
-
-from agents.intelligence_agent import (
-    analyser_intentions,
-    fallback_mock_intel
-)
-
-from agents.security_agent import (
-    evaluer_securite,
-    verifier_integrite_offre,
-    normaliser_texte
-)
+GROUP_CONFIRMATION_ENABLED = False
 
 
-# ============================================================
-# 0. CONFIGURATION
-# ============================================================
-
-# Ne pas activer avant l'adaptation du Payment Agent
-# et de l'interface HITL.
-
-CONFIRMATION_COLLECTIVE_ACTIVE = False
+def contains_negation(text):
+    text = normalize_text(text)
+    pattern = "\\b(?:non|pas|jamais|ne|aucun|aucune|refus\\w*|annul\\w*|plus tard|peut[- ]etre|finalement|mais|sauf)\\b|\\bn'"
+    return bool(re.search(pattern, text))
 
 
-# ============================================================
-# 1. CLASSIFICATION DES MESSAGES
-# ============================================================
-
-def contient_negation(texte):
-
-    texte = normaliser_texte(texte)
-
-    motif = (
-        r"\b(?:non|pas|jamais|ne|aucun|aucune|"
-        r"refus\w*|annul\w*|plus tard|"
-        r"peut[- ]etre|finalement|mais|sauf)\b"
-        r"|\bn'"
-    )
-
-    return bool(re.search(motif, texte))
-
-
-def est_confirmation_explicite(message):
-
-    texte = normaliser_texte(message)
-
-    if "?" in texte or contient_negation(texte):
+def explicit_confirmation(message):
+    text = normalize_text(message)
+    if "?" in text or contains_negation(text):
         return False
-
-    texte = re.sub(r"[,.!;:]+", " ", texte)
-    texte = re.sub(r"\s+", " ", texte).strip()
-
+    text = re.sub("[,.!;:]+", " ", text)
+    text = re.sub("\\s+", " ", text).strip()
     confirmations = [
-        r"oui",
-        r"ok",
-        r"okay",
-        r"d'accord",
-        r"je valide",
-        r"je confirme",
-        r"j'accepte",
-        r"j'accepte l'offre",
-        r"je confirme l'offre",
-        r"je valide l'offre",
-        r"je veux cette formation",
-        r"je confirme mon achat",
-        r"(?:oui|ok|okay|d'accord) "
-        r"(?:je valide|je confirme|j'accepte)"
-        r"(?: l'offre| mon achat)?"
+        "yes",
+        "i confirm",
+        "i confirm my purchase",
+        "i accept the offer",
+        "i confirm the offer",
+        "oui",
+        "ok",
+        "okay",
+        "d'accord",
+        "je valide",
+        "je confirme",
+        "j'accepte",
+        "j'accepte l'offre",
+        "je confirme l'offre",
+        "je valide l'offre",
+        "je veux cette formation",
+        "je confirme mon achat",
+        "(?:oui|ok|okay|d'accord) (?:je valide|je confirme|j'accepte)(?: l'offre| mon achat)?",
     ]
-
-    return any(
-        re.fullmatch(motif, texte)
-        for motif in confirmations
-    )
+    return any(re.fullmatch(pattern, text) for pattern in confirmations)
 
 
-def est_refus_explicite(message):
-
-    texte = normaliser_texte(message)
-
-    motifs = [
-        r"^non\b",
-        r"\bje refuse\b",
-        r"\bje renonce\b",
-        r"\bj'annule\b",
-        r"\bannule(?:r|z)? l'offre\b",
-        r"\bje ne veux pas\b",
-        r"\bje ne souhaite pas\b",
-        r"\bje ne suis pas interesse\w*\b",
-        r"\baucune formation\b",
-        r"\bpas interesse\w*\b"
+def explicit_refusal(message):
+    text = normalize_text(message)
+    patterns = [
+        r"^no\b",
+        r"\b(?:i decline|i refuse|cancel|not interested|i don't want|i do not want)\b",
+        "^non\\b",
+        "\\bje refuse\\b",
+        "\\bje renonce\\b",
+        "\\bj'annule\\b",
+        "\\bannule(?:r|z)? l'offre\\b",
+        "\\bje ne veux pas\\b",
+        "\\bje ne souhaite pas\\b",
+        "\\bje ne suis pas interesse\\w*\\b",
+        "\\baucune formation\\b",
+        "\\bpas interesse\\w*\\b",
     ]
-
-    return any(
-        re.search(motif, texte)
-        for motif in motifs
-    )
+    return any(re.search(pattern, text) for pattern in patterns)
 
 
-def est_hesitation(message):
-
-    texte = normaliser_texte(message)
-
-    motifs = [
-        r"\bpeut[- ]etre\b",
-        r"\bplus tard\b",
-        r"\bj'hesite\b",
-        r"\bje vais reflechir\b",
-        r"\bpas maintenant\b"
+def hesitates(message):
+    text = normalize_text(message)
+    patterns = [
+        "\\bpeut[- ]etre\\b",
+        "\\bplus tard\\b",
+        "\\bj'hesite\\b",
+        "\\bje vais reflechir\\b",
+        "\\bpas maintenant\\b",
     ]
-
-    if any(re.search(m, texte) for m in motifs):
+    if re.search(r"\b(?:maybe|later|not now|unsure)\b|^yes\s*\?", text):
         return True
-
-    return bool(
-        re.fullmatch(
-            r"(?:oui|ok|okay|d'accord)\s*\?+",
-            texte
-        )
-    )
+    if any(re.search(m, text) for m in patterns):
+        return True
+    return bool(re.fullmatch("(?:oui|ok|okay|d'accord)\\s*\\?+", text))
 
 
-def est_demande_catalogue(message):
-
-    texte = normaliser_texte(message).strip(" .!?")
-
-    return texte in {
+def requests_catalog(message):
+    text = normalize_text(message).strip(" .!?")
+    return text in {
+        "catalog",
+        "show catalog",
+        "show the catalog",
+        "courses",
+        "list courses",
         "catalogue",
         "le catalogue",
         "liste des formations",
@@ -168,959 +109,388 @@ def est_demande_catalogue(message):
         "je veux voir le catalogue",
         "quelles formations proposez-vous",
         "quelles sont vos formations",
-        "je souhaite consulter le catalogue"
+        "je souhaite consulter le catalogue",
     }
 
 
-def est_question_prix_actuel(message):
-
-    texte = normaliser_texte(message).strip(" .!?")
-
-    return texte in {
+def asks_price(message):
+    text = normalize_text(message).strip(" .!?")
+    return text in {
+        "price",
         "prix",
+        "what is the price",
+        "how much",
+        "how much does it cost",
         "quel est le prix",
         "quel est son prix",
         "quel est le prix de cette formation",
         "combien ca coute",
         "combien coute cette formation",
         "c'est combien",
-        "quel est le tarif"
+        "quel est le tarif",
     }
 
 
-def contient_objection_budgetaire(message):
-
-    texte = normaliser_texte(message)
-
-    motif = (
-        r"\bbudget\b"
-        r"|\btrop cher\b"
-        r"|\btrop chere\b"
-        r"|\bprix trop eleve\b"
-        r"|\bmoins cher\b"
-        r"|\bmoins chere\b"
-    )
-
-    return bool(re.search(motif, texte))
+def mentions_budget_objection(message):
+    if re.search(r"\b(?:too expensive|cheaper|too much)\b", normalize_text(message)):
+        return True
+    text = normalize_text(message)
+    pattern = "\\bbudget\\b|\\btrop cher\\b|\\btrop chere\\b|\\bprix trop eleve\\b|\\bmoins cher\\b|\\bmoins chere\\b"
+    return bool(re.search(pattern, text))
 
 
-# ============================================================
-# 2. MEMOIRE BUDGETAIRE
-# ============================================================
-
-def obtenir_budget(dossier):
-
-    valeur = dossier.get("budget_max_tnd")
-
-    if valeur is None:
+def get_budget(dossier):
+    value = dossier.get("max_budget_tnd")
+    if value is None:
         return None
-
     try:
-
-        budget = Decimal(str(valeur))
-
+        budget = Decimal(str(value))
         if not budget.is_finite() or budget < 0:
             return Decimal("NaN")
-
         return budget
-
     except (InvalidOperation, ValueError, TypeError):
-
         return Decimal("NaN")
 
 
-def formater_budget(budget):
-
-    return formater_montant(budget)
-
-
-def catalogue_compatible(dossier):
-
-    return offres_compatibles(
-        dossier,
-        obtenir_budget(dossier)
-    )
+def format_budget(budget):
+    return format_amount(budget)
 
 
-def budget_autorise_offre(dossier, offre_id):
+def eligible_catalog(dossier):
+    return eligible_offers(dossier, get_budget(dossier))
 
-    if not isinstance(offre_id, str):
+
+def budget_allows_offer(dossier, offer_id):
+    if not isinstance(offer_id, str):
         return False
-
-    return offre_id in catalogue_compatible(dossier)
-
-
-def memoriser_budget(dossier, budget):
-
-    dossier["budget_max_tnd"] = str(budget)
-
-    dossier["budget_a_clarifier"] = False
-
-    journaliser_evenement(
-        "BUDGET_CLIENT",
-        "Budget commercial enregistré."
-    )
+    return offer_id in eligible_catalog(dossier)
 
 
-# ============================================================
-# 3. MEMOIRE DES QUANTITES
-# ============================================================
-
-def memoriser_quantite(dossier, quantite):
-
-    dossier["quantite"] = quantite
-
-    dossier["quantite_a_clarifier"] = False
-
-    journaliser_evenement(
-        "QUANTITE_CLIENT",
-        f"Quantité enregistrée : {quantite}."
-    )
+def remember_budget(dossier, budget):
+    dossier["max_budget_tnd"] = str(budget)
+    dossier["clarify_budget"] = False
+    log_event("CUSTOMER_BUDGET", "Budget recorded.")
 
 
-def construire_liste_offres(offres):
+def remember_quantity(dossier, quantity):
+    dossier["quantity"] = quantity
+    dossier["clarify_quantity"] = False
+    log_event("CUSTOMER_QUANTITY", f"Quantity saved {quantity}.")
 
-    lignes = []
 
-    for offre_id, details in offres.items():
-
-        quantite = details.get("quantite", 1)
-
-        if quantite == 1:
-
-            lignes.append(
-                f"- **{details['nom']}** : "
-                f"{formater_prix(details['prix'])}"
-                f" ({offre_id})"
+def list_offers(offers):
+    rows = []
+    for offer_id, details in offers.items():
+        quantity = details.get("quantity", 1)
+        if quantity == 1:
+            rows.append(
+                f"- **{details['name']}** : {format_price(details['price'])} ({offer_id})"
             )
-
         else:
-
-            prix = formater_montant(
-                details["prix"]
+            price = format_amount(details["price"])
+            total = format_amount(details["total_amount"])
+            rows.append(
+                f"- **{details['name']}** ({offer_id}) : {price} × {quantity} = **{total}**"
             )
-
-            total = formater_montant(
-                details["montant_total"]
-            )
-
-            lignes.append(
-                f"- **{details['nom']}** ({offre_id}) : "
-                f"{prix} × {quantite} = **{total}**"
-            )
-
-    return "\n".join(lignes)
+    return "\n".join(rows)
 
 
-def construire_reponse_budget(dossier):
-
-    budget = obtenir_budget(dossier)
-
-    quantite = obtenir_quantite(dossier)
-
+def budget_reply(dossier):
+    budget = get_budget(dossier)
+    quantity = get_quantity(dossier)
     clarifications = []
-
-    if quantite is None:
-
+    if quantity is None:
         clarifications.append(
-            "Veuillez préciser le nombre d'inscriptions "
-            "avec « Quantité : 3 ». "
-            "La quantité doit être comprise entre 1 et 100."
+            "Enter the number of registrations from 1 to 100, for example “Quantity: 3”."
         )
-
-    if dossier.get("budget_a_clarifier", False):
-
+    if dossier.get("clarify_budget", False):
         clarifications.append(
-            "Votre contrainte budgétaire nécessite "
-            "une clarification. Veuillez indiquer "
-            "« Mon budget est de 3000 TND »."
+            "Please clarify your budget, for example “My budget is 3000 TND”."
         )
-
-    if budget is not None and not budget.is_finite():
-
-        clarifications.append(
-            "Veuillez préciser un budget valide "
-            "en dinars tunisiens."
-        )
-
+    if budget is not None and (not budget.is_finite()):
+        clarifications.append("Enter a valid budget in Tunisian dinars.")
     if clarifications:
-
         return (
             "\n\n".join(clarifications)
-            + "\n\nL'offre précédente est retirée."
-            + "\n\nAucun achat n'a été confirmé."
+            + "\n\nThe previous offer has been withdrawn."
+            + "\n\nNo purchase has been confirmed."
         )
-
     introduction = ""
-
     if budget is not None:
-
-        introduction += (
-            f"Votre budget maximal est de "
-            f"**{formater_budget(budget)}**.\n\n"
+        introduction += f"Your maximum budget is **{format_budget(budget)}**.\n\n"
+    if quantity > 1:
+        introduction += f"Registrations **{quantity}**.\n\n"
+    offers = eligible_catalog(dossier)
+    if not offers:
+        return (
+            introduction
+            + "No course fits your budget.\n\nCatalog prices are fixed.\n\nNo purchase has been confirmed."
         )
-
-    if quantite > 1:
-
-        introduction += (
-            f"Nombre d'inscriptions : "
-            f"**{quantite}**.\n\n"
-        )
-
-    offres = catalogue_compatible(dossier)
-
-    if not offres:
-
-        return introduction + (
-            "Aucune formation du catalogue "
-            "ne correspond à ce budget.\n\n"
-            "Les prix du catalogue sont fixes. "
-            "Aucune remise automatique n'est appliquée.\n\n"
-            "Aucun achat n'a été confirmé."
-        )
-
     return (
         introduction
-        + "Voici les formations compatibles :\n\n"
-        + construire_liste_offres(offres)
-        + "\n\nQuelle formation vous intéresse ?"
-        + "\n\nAucun achat n'a été confirmé."
+        + "Courses that fit your budget\n\n"
+        + list_offers(offers)
+        + "\n\nWhich course interests you?"
+        + "\n\nNo purchase has been confirmed."
     )
 
 
-# ============================================================
-# 4. INTEGRITE DE L'OFFRE
-# ============================================================
-
-def obtenir_offre_valide(dossier):
-
-    offre_id = dossier["ajouts_agents"].get(
-        "Voice_Sales", {}
-    ).get("offer_id")
-
-    if isinstance(offre_id, str):
-
-        if offre_id in CATALOGUE_FICTIF:
-            return offre_id
-
+def get_valid_offer(dossier):
+    offer_id = dossier["agent_results"].get("Voice_Sales", {}).get("offer_id")
+    if isinstance(offer_id, str):
+        if offer_id in CATALOG:
+            return offer_id
     return None
 
 
-def bloquer_offre_invalide(dossier):
-
-    alerte = verifier_integrite_offre(dossier)
-
-    if alerte is None:
+def block_invalid_offer(dossier):
+    alert = check_offer(dossier)
+    if alert is None:
         return False
-
-    dossier.setdefault("alertes", []).append(
-        alerte
+    dossier.setdefault("alerts", []).append(alert)
+    dossier["security_decision"] = "blocked"
+    dossier["customer_confirmed"] = False
+    dossier["human_approval"] = False
+    dossier["dossier_status"] = "SECURITY_BLOCKED"
+    dossier.pop("confirmed_order", None)
+    dossier.pop("presented_quote", None)
+    log_event(
+        "SECURITY_BLOCK", f"SEC-003 invalid offer for dossier {dossier['client_id']}."
     )
-
-    dossier["decision_securite"] = "bloquée"
-
-    dossier["client_confirme"] = False
-
-    dossier["approbation_humaine"] = False
-
-    dossier["statut_dossier"] = (
-        "ALERTE_SECURITE_BLOQUEE"
-    )
-
-    dossier.pop("commande_confirmee", None)
-    dossier.pop("devis_presente", None)
-
-    journaliser_evenement(
-        "BLOCAGE_SECURITE",
-        f"SEC-003 : Offre invalide. "
-        f"Dossier {dossier['id_client']}."
-    )
-
     return True
 
 
-# ============================================================
-# 5. GESTION CONVERSATIONNELLE
-# ============================================================
-
-def definir_reponse_locale(
-    dossier,
-    reponse,
-    offre_id=None
-):
-
-    dossier["ajouts_agents"]["Voice_Sales"] = {
-        "reply": reponse,
+def set_local_reply(dossier, response, offer_id=None):
+    dossier["agent_results"]["Voice_Sales"] = {
+        "reply": response,
         "intent": "inquiry",
-        "offer_id": offre_id,
-        "source": "local"
+        "offer_id": offer_id,
+        "source": "local",
     }
+    dossier["customer_confirmed"] = False
+    dossier["human_approval"] = False
+    dossier.pop("confirmed_order", None)
+    dossier.pop("presented_quote", None)
+    dossier["dossier_status"] = "AWAITING_CUSTOMER_CONFIRMATION"
 
-    dossier["client_confirme"] = False
 
-    dossier["approbation_humaine"] = False
-
-    # Invalidation du consentement et du devis précédents.
-
-    dossier.pop("commande_confirmee", None)
-    dossier.pop("devis_presente", None)
-
-    dossier["statut_dossier"] = (
-        "ATTENTE_CONFIRMATION_CLIENT"
+def present_group_quote(dossier, offer_id, prefix=""):
+    quantity = get_quantity(dossier)
+    quote = build_order(offer_id, quantity)
+    response = (
+        prefix
+        + order_summary(offer_id, quantity)
+        + "\n\nTo accept this quote, type “I confirm the order”."
     )
-
-
-def presenter_devis_collectif(
-    dossier,
-    offre_id,
-    prefixe=""
-):
-
-    quantite = obtenir_quantite(dossier)
-
-    devis = construire_commande(
-        offre_id,
-        quantite
-    )
-
-    reponse = (
-        prefixe
-        + recapitulatif_commande(
-            offre_id,
-            quantite
+    if not GROUP_CONFIRMATION_ENABLED:
+        response += (
+            "\n\nGroup payment is not enabled yet.\n\nNo purchase has been confirmed."
         )
-        + "\n\nPour accepter ce devis, écrivez "
-        "« Je confirme la commande »."
-    )
-
-    if not CONFIRMATION_COLLECTIVE_ACTIVE:
-
-        reponse += (
-            "\n\nLe paiement collectif n'est "
-            "pas encore activé."
-            "\n\nAucun achat n'a été confirmé."
-        )
-
-    definir_reponse_locale(
-        dossier,
-        reponse,
-        offre_id
-    )
-
-    # Conservation d'une copie du devis présenté.
-
-    dossier["devis_presente"] = devis.copy()
+    set_local_reply(dossier, response, offer_id)
+    dossier["presented_quote"] = quote.copy()
 
 
-def actualiser_intelligence(
-    dossier,
-    message,
-    reponse
-):
-
+def refresh_intelligence(dossier, message, response):
     try:
-
-        resultat = analyser_intentions(
-            message,
-            reponse
-        )
-
+        result = analyze_intent(message, response)
     except Exception as e:
-
-        journaliser_evenement(
-            "ERREUR_INTEL",
-            type(e).__name__
-        )
-
-        resultat = fallback_mock_intel()
-
-    dossier["ajouts_agents"][
-        "Customer_Intelligence"
-    ] = resultat
+        log_event("INTELLIGENCE_ERROR", type(e).__name__)
+        result = fallback_mock_intel()
+    dossier["agent_results"]["Customer_Intelligence"] = result
 
 
-def afficher_catalogue(dossier):
-
-    budget = obtenir_budget(dossier)
-
-    quantite = obtenir_quantite(dossier)
-
-    if (
-        budget is not None
-        or quantite != 1
-        or dossier.get("budget_a_clarifier", False)
-    ):
-
-        reponse = construire_reponse_budget(
-            dossier
-        )
-
+def show_catalog(dossier):
+    budget = get_budget(dossier)
+    quantity = get_quantity(dossier)
+    if budget is not None or quantity != 1 or dossier.get("clarify_budget", False):
+        response = budget_reply(dossier)
     else:
-
-        reponse = (
-            "Voici notre catalogue de formations :\n\n"
-            + construire_liste_offres(
-                CATALOGUE_FICTIF
-            )
-            + "\n\nQuel domaine vous intéresse ?"
+        response = (
+            "Available courses\n\n"
+            + list_offers(CATALOG)
+            + "\n\nWhich subject interests you?"
         )
-
-    definir_reponse_locale(
-        dossier,
-        reponse
-    )
-
-    dossier["ajouts_agents"].pop(
-        "Customer_Intelligence",
-        None
-    )
-
-    journaliser_evenement(
-        "INFO",
-        "Consultation explicite du catalogue."
-    )
-
+    set_local_reply(dossier, response)
+    dossier["agent_results"].pop("Customer_Intelligence", None)
+    log_event("INFO", "Catalog requested.")
     return dossier
 
 
-# ============================================================
-# 6. ORCHESTRATEUR PRINCIPAL
-# ============================================================
-
-def traiter_message_client(message, dossier):
-
-    dossier["message_original"] = message
-
-    dossier.setdefault("ajouts_agents", {})
-
-    dossier.setdefault("alertes", [])
-
-    dossier.setdefault("quantite", 1)
-
-    if dossier["statut_dossier"] == (
-        "ALERTE_SECURITE_BLOQUEE"
-    ):
-
-        return dossier
-
-    # --------------------------------------------------------
-    # A. CONTROLE INITIAL DE SECURITE
-    # --------------------------------------------------------
-
-    alertes, decision_securite = evaluer_securite(
-        dossier,
-        message
+def contains_sensitive_data(message: str) -> bool:
+    text = normalize_text(message)
+    return bool(
+        re.search(
+            r"\b(?:gsk_|sk-|bearer\s+|(?:password|pin|api[ _-]?key|access code)\s*[:= ]\s*\S+)"
+            r"|(?:\d[ -]?){13,19}|\b[A-Za-z0-9_-]{43}\b|\S+@\S+\.\S+",
+            text,
+        )
     )
 
-    dossier["decision_securite"] = decision_securite
 
-    dossier["alertes"].extend(alertes)
-
-    if decision_securite == "bloquée":
-
-        dossier["client_confirme"] = False
-
-        dossier["approbation_humaine"] = False
-
-        dossier["statut_dossier"] = (
-            "ALERTE_SECURITE_BLOQUEE"
-        )
-
-        dossier.pop("commande_confirmee", None)
-        dossier.pop("devis_presente", None)
-
-        journaliser_evenement(
-            "BLOCAGE_SECURITE",
-            f"Demande bloquée "
-            f"(ID: {dossier['id_client']})"
-        )
-
-        return dossier
-
-    # Seuls les dossiers conversationnels sont modifiables.
-
-    if dossier["statut_dossier"] not in {
-        "NOUVEAU",
-        "ATTENTE_CONFIRMATION_CLIENT"
-    }:
-
-        return dossier
-
-    dossier["client_confirme"] = False
-
-    dossier["approbation_humaine"] = False
-
-    dossier.pop("commande_confirmee", None)
-
-    offre_id = obtenir_offre_valide(dossier)
-
-    # --------------------------------------------------------
-    # B. CONFIRMATION EXPLICITE DU CLIENT
-    # --------------------------------------------------------
-
+def process_customer_message(message, dossier):
     if (
-        est_confirmation_explicite(message)
-        or confirmation_collective_explicite(message)
+        not isinstance(message, str)
+        or len(message) > 2000
+        or contains_sensitive_data(message)
     ):
-
-        if bloquer_offre_invalide(dossier):
-
-            return dossier
-
-        if (
-            offre_id is None
-            or dossier["statut_dossier"]
-            != "ATTENTE_CONFIRMATION_CLIENT"
-        ):
-
-            definir_reponse_locale(
-                dossier,
-                "Aucune offre valide n'est actuellement "
-                "sélectionnée. Veuillez choisir une "
-                "formation avant de confirmer."
-            )
-
-            return dossier
-
-        # Vérification du budget total avant confirmation.
-
-        if not budget_autorise_offre(
-            dossier,
-            offre_id
-        ):
-
-            definir_reponse_locale(
-                dossier,
-                construire_reponse_budget(dossier)
-            )
-
-            journaliser_evenement(
-                "CONFIRMATION_REFUSEE_BUDGET",
-                "Offre incompatible avec la commande."
-            )
-
-            return dossier
-
-        quantite = obtenir_quantite(dossier)
-
-        # ----------------------------------------------------
-        # B.1. CONSENTEMENT COLLECTIF
-        # ----------------------------------------------------
-
-        if quantite > 1:
-
-            commande = creer_commande_confirmee(
-                dossier.get("devis_presente"),
-                offre_id,
-                quantite,
-                message
-            )
-
-            # Consentement absent, ambigu ou devis invalide.
-
-            if commande is None:
-
-                presenter_devis_collectif(
-                    dossier,
-                    offre_id,
-                    "Une confirmation explicite "
-                    "du devis est nécessaire.\n\n"
-                )
-
-                return dossier
-
-            # Protection temporaire du parcours collectif.
-
-            if not CONFIRMATION_COLLECTIVE_ACTIVE:
-
-                presenter_devis_collectif(
-                    dossier,
-                    offre_id,
-                    "Le devis et votre formulation "
-                    "sont conformes.\n\n"
-                )
-
-                return dossier
-
-            # Conservation de la commande acceptée.
-
-            dossier["commande_confirmee"] = commande
-
-            dossier["client_confirme"] = True
-
-            dossier["approbation_humaine"] = False
-
-            dossier["statut_dossier"] = (
-                "ATTENTE_VALIDATION_HUMAINE"
-            )
-
-            journaliser_evenement(
-                "CONFIRMATION_COLLECTIVE",
-                "Commande collective confirmée."
-            )
-
-            return dossier
-
-        # ----------------------------------------------------
-        # B.2. CONFIRMATION INDIVIDUELLE
-        # ----------------------------------------------------
-
-        dossier["commande_confirmee"] = (
-            construire_commande(
-                offre_id,
-                quantite
-            )
-        )
-
-        dossier["client_confirme"] = True
-
-        dossier["statut_dossier"] = (
-            "ATTENTE_VALIDATION_HUMAINE"
-        )
-
-        journaliser_evenement(
-            "CONFIRMATION_CLIENT",
-            f"Le client a confirmé l'offre {offre_id}."
-        )
-
+        raise ValueError("Invalid or sensitive message")
+    dossier["original_message"] = message
+    dossier.setdefault("agent_results", {})
+    dossier.setdefault("alerts", [])
+    dossier.setdefault("quantity", 1)
+    if dossier["dossier_status"] == "SECURITY_BLOCKED":
         return dossier
-
-    # --------------------------------------------------------
-    # C. REFUS EXPLICITE
-    # --------------------------------------------------------
-
-    if est_refus_explicite(message):
-
-        definir_reponse_locale(
+    alerts, security_decision = assess_security(dossier, message)
+    dossier["security_decision"] = security_decision
+    dossier["alerts"].extend(alerts)
+    if security_decision == "blocked":
+        dossier["customer_confirmed"] = False
+        dossier["human_approval"] = False
+        dossier["dossier_status"] = "SECURITY_BLOCKED"
+        dossier.pop("confirmed_order", None)
+        dossier.pop("presented_quote", None)
+        log_event("SECURITY_BLOCK", f"Request blocked (ID: {dossier['client_id']})")
+        return dossier
+    if dossier["dossier_status"] not in {"NEW", "AWAITING_CUSTOMER_CONFIRMATION"}:
+        return dossier
+    dossier["customer_confirmed"] = False
+    dossier["human_approval"] = False
+    dossier.pop("confirmed_order", None)
+    offer_id = get_valid_offer(dossier)
+    if explicit_confirmation(message) or explicit_group_confirmation(message):
+        if block_invalid_offer(dossier):
+            return dossier
+        if (
+            offer_id is None
+            or dossier["dossier_status"] != "AWAITING_CUSTOMER_CONFIRMATION"
+        ):
+            set_local_reply(dossier, "Please select a valid course before confirming.")
+            return dossier
+        if not budget_allows_offer(dossier, offer_id):
+            set_local_reply(dossier, budget_reply(dossier))
+            log_event("BUDGET_REJECTION", "Offer incompatible with order.")
+            return dossier
+        quantity = get_quantity(dossier)
+        if quantity > 1:
+            order = confirm_order(
+                dossier.get("presented_quote"), offer_id, quantity, message
+            )
+            if order is None:
+                present_group_quote(
+                    dossier, offer_id, "This quote requires explicit confirmation.\n\n"
+                )
+                return dossier
+            if not GROUP_CONFIRMATION_ENABLED:
+                present_group_quote(
+                    dossier, offer_id, "Your wording matches the quote.\n\n"
+                )
+                return dossier
+            dossier["confirmed_order"] = order
+            dossier["customer_confirmed"] = True
+            dossier["human_approval"] = False
+            dossier["dossier_status"] = "AWAITING_HUMAN_APPROVAL"
+            log_event("GROUP_CONFIRMATION", "Group order confirmed.")
+            return dossier
+        dossier["confirmed_order"] = build_order(offer_id, quantity)
+        dossier["customer_confirmed"] = True
+        dossier["dossier_status"] = "AWAITING_HUMAN_APPROVAL"
+        log_event("CUSTOMER_CONFIRMATION", f"Customer confirmed offer {offer_id}.")
+        return dossier
+    if explicit_refusal(message):
+        set_local_reply(
             dossier,
-            "Votre choix est respecté. "
-            "L'offre précédente a été retirée. "
-            "Aucun achat n'a été confirmé."
+            "The previous offer has been withdrawn. No purchase has been confirmed.",
         )
-
-        dossier["ajouts_agents"][
-            "Customer_Intelligence"
-        ] = {
-            "need_summary": "Refus explicite de l'offre.",
+        dossier["agent_results"]["Customer_Intelligence"] = {
+            "need_summary": "Customer declined the offer.",
             "team_size": None,
             "objections": None,
             "interest": "Low",
             "missing_information": None,
             "confidence": 0.0,
-            "source": "regle_locale"
+            "source": "local_rule",
         }
-
-        journaliser_evenement(
-            "REFUS_CLIENT",
-            "Offre retirée après refus explicite."
-        )
-
+        log_event("CUSTOMER_DECLINED", "Offer withdrawn at customer request.")
         return dossier
-
-    # --------------------------------------------------------
-    # D. EXTRACTION ET MEMORISATION DU BUDGET
-    # --------------------------------------------------------
-
-    nouveau_budget = extraire_budget(message)
-
-    if nouveau_budget is not None:
-
-        memoriser_budget(
-            dossier,
-            nouveau_budget
-        )
-
-        reponse = construire_reponse_budget(
-            dossier
-        )
-
-        definir_reponse_locale(
-            dossier,
-            reponse
-        )
-
-        actualiser_intelligence(
-            dossier,
-            message,
-            reponse
-        )
-
+    new_budget = parse_budget(message)
+    if new_budget is not None:
+        remember_budget(dossier, new_budget)
+        response = budget_reply(dossier)
+        set_local_reply(dossier, response)
+        refresh_intelligence(dossier, message, response)
         return dossier
-
-    # --------------------------------------------------------
-    # E. EXTRACTION ET MEMORISATION DE LA QUANTITE
-    # --------------------------------------------------------
-
-    nouvelle_quantite = extraire_quantite_commandee(
-        message
-    )
-
-    if nouvelle_quantite is not None:
-
-        memoriser_quantite(
+    new_quantity = parse_order_quantity(message)
+    if new_quantity is not None:
+        remember_quantity(dossier, new_quantity)
+        set_local_reply(
             dossier,
-            nouvelle_quantite
-        )
-
-        definir_reponse_locale(
-            dossier,
-            f"Quantité enregistrée : "
-            f"**{nouvelle_quantite} inscription(s)**."
+            f"Quantity saved **{new_quantity} registration(s)**."
             + "\n\n"
-            + construire_reponse_budget(dossier)
+            + budget_reply(dossier),
         )
-
         return dossier
-
-    # --------------------------------------------------------
-    # F. BUDGET OU QUANTITE A CLARIFIER
-    # --------------------------------------------------------
-
-    objection_budget = contient_objection_budgetaire(
-        message
-    )
-
-    indication_quantite = contient_indication_quantite(
-        message
-    )
-
-    if objection_budget or indication_quantite:
-
-        if objection_budget:
-
-            dossier["budget_a_clarifier"] = True
-
-        if indication_quantite:
-
-            dossier["quantite_a_clarifier"] = True
-
-        reponse = construire_reponse_budget(
-            dossier
-        )
-
-        definir_reponse_locale(
-            dossier,
-            reponse
-        )
-
-        actualiser_intelligence(
-            dossier,
-            message,
-            reponse
-        )
-
-        journaliser_evenement(
-            "CLARIFICATION_COMMANDE",
-            "Budget ou quantité à clarifier."
-        )
-
+    budget_objection = mentions_budget_objection(message)
+    quantity_hint = mentions_quantity(message)
+    if budget_objection or quantity_hint:
+        if budget_objection:
+            dossier["clarify_budget"] = True
+        if quantity_hint:
+            dossier["clarify_quantity"] = True
+        response = budget_reply(dossier)
+        set_local_reply(dossier, response)
+        refresh_intelligence(dossier, message, response)
+        log_event("ORDER_CLARIFICATION", "Budget or quantity needs clarification.")
         return dossier
-
-    # --------------------------------------------------------
-    # G. HESITATION DU CLIENT
-    # --------------------------------------------------------
-
-    if est_hesitation(message):
-
-        if not budget_autorise_offre(
+    if hesitates(message):
+        if not budget_allows_offer(dossier, offer_id):
+            offer_id = None
+        set_local_reply(
             dossier,
-            offre_id
-        ):
-
-            offre_id = None
-
-        definir_reponse_locale(
-            dossier,
-            "Aucun achat n'a été confirmé. "
-            "Vous pouvez prendre le temps de réfléchir.",
-            offre_id
+            "No purchase has been confirmed. Take your time to decide.",
+            offer_id,
         )
-
         return dossier
-
-    # --------------------------------------------------------
-    # H. CONSULTATION DU CATALOGUE
-    # --------------------------------------------------------
-
-    if est_demande_catalogue(message):
-
-        return afficher_catalogue(dossier)
-
-    # --------------------------------------------------------
-    # I. QUESTION SUR LE PRIX ACTUEL
-    # --------------------------------------------------------
-
-    if est_question_prix_actuel(message):
-
-        if offre_id is None:
-
-            definir_reponse_locale(
-                dossier,
-                "De quelle formation souhaitez-vous "
-                "connaître le prix ?"
-            )
-
+    if requests_catalog(message):
+        return show_catalog(dossier)
+    if asks_price(message):
+        if offer_id is None:
+            set_local_reply(dossier, "Which course would you like a price for?")
             return dossier
-
-        quantite = obtenir_quantite(dossier)
-
-        offre_confirmable = (
-            offre_id
-            if budget_autorise_offre(
-                dossier,
-                offre_id
-            )
-            else None
-        )
-
-        # Nouvelle présentation du devis collectif.
-
-        if (
-            quantite is not None
-            and quantite > 1
-            and offre_confirmable is not None
-        ):
-
-            presenter_devis_collectif(
-                dossier,
-                offre_confirmable
-            )
-
+        quantity = get_quantity(dossier)
+        eligible_offer = offer_id if budget_allows_offer(dossier, offer_id) else None
+        if quantity is not None and quantity > 1 and (eligible_offer is not None):
+            present_group_quote(dossier, eligible_offer)
             return dossier
-
-        # Consultation du prix sans confirmation.
-
-        if quantite is not None and quantite > 1:
-
-            reponse = recapitulatif_commande(
-                offre_id,
-                quantite
-            )
-
+        if quantity is not None and quantity > 1:
+            response = order_summary(offer_id, quantity)
         else:
-
-            formation = CATALOGUE_FICTIF[offre_id]
-
-            prix = formater_prix(
-                formation["prix"]
-            )
-
-            reponse = (
-                f"Le prix catalogue de "
-                f"**{formation['nom']}** est de "
-                f"**{prix}**."
-            )
-
-        definir_reponse_locale(
-            dossier,
-            reponse
-            + "\n\nAucun achat n'a été confirmé.",
-            offre_confirmable
+            course = CATALOG[offer_id]
+            price = format_price(course["price"])
+            response = f"The list price for **{course['name']}** is **{price}**."
+        set_local_reply(
+            dossier, response + "\n\nNo purchase has been confirmed.", eligible_offer
         )
-
         return dossier
-
-    # --------------------------------------------------------
-    # J. CONTROLE PREALABLE DE LA COMMANDE
-    # --------------------------------------------------------
-
-    if not catalogue_compatible(dossier):
-
-        definir_reponse_locale(
-            dossier,
-            construire_reponse_budget(dossier)
-        )
-
+    if not eligible_catalog(dossier):
+        set_local_reply(dossier, budget_reply(dossier))
         return dossier
-
-    # --------------------------------------------------------
-    # K. NOUVELLE RECOMMANDATION IA
-    # --------------------------------------------------------
-
-    definir_reponse_locale(
-        dossier,
-        "Analyse de votre demande."
-    )
-
-    resultat_sales = generer_reponse_commerciale(
-        message
-    )
-
-    dossier["ajouts_agents"]["Voice_Sales"] = (
-        resultat_sales
-    )
-
-    # Contrôle déterministe de l'offre sélectionnée.
-
-    if bloquer_offre_invalide(dossier):
-
+    set_local_reply(dossier, "Reviewing your request.")
+    sales_result = generate_sales_reply(message)
+    dossier["agent_results"]["Voice_Sales"] = sales_result
+    if block_invalid_offer(dossier):
         return dossier
-
-    nouvelle_offre = resultat_sales.get(
-        "offer_id"
-    )
-
-    # --------------------------------------------------------
-    # K.1. RECOMMANDATION HORS BUDGET
-    # --------------------------------------------------------
-
-    if (
-        nouvelle_offre is not None
-        and not budget_autorise_offre(
+    new_offer = sales_result.get("offer_id")
+    if new_offer is not None and (not budget_allows_offer(dossier, new_offer)):
+        set_local_reply(
             dossier,
-            nouvelle_offre
+            "The recommended course exceeds your budget.\n\n" + budget_reply(dossier),
         )
-    ):
-
-        definir_reponse_locale(
-            dossier,
-            "La formation recommandée dépasse "
-            "votre budget maximal.\n\n"
-            + construire_reponse_budget(dossier)
-        )
-
-        journaliser_evenement(
-            "OFFRE_HORS_BUDGET",
-            "Recommandation incompatible retirée."
-        )
-
-    # --------------------------------------------------------
-    # K.2. PRESENTATION DU DEVIS COLLECTIF
-    # --------------------------------------------------------
-
-    elif (
-        nouvelle_offre is not None
-        and obtenir_quantite(dossier) > 1
-    ):
-
-        presenter_devis_collectif(
-            dossier,
-            nouvelle_offre
-        )
-
-    # --------------------------------------------------------
-    # K.3. ANALYSE CUSTOMER INTELLIGENCE
-    # --------------------------------------------------------
-
-    reponse_finale = dossier["ajouts_agents"][
-        "Voice_Sales"
-    ]["reply"]
-
-    actualiser_intelligence(
-        dossier,
-        message,
-        reponse_finale
-    )
-
-    dossier["client_confirme"] = False
-
-    dossier["statut_dossier"] = (
-        "ATTENTE_CONFIRMATION_CLIENT"
-    )
-
-    journaliser_evenement(
-        "CHANGEMENT_STATUT",
-        "Passage à ATTENTE_CONFIRMATION_CLIENT"
-    )
-
+        log_event("OVER_BUDGET", "Incompatible recommendation withdrawn.")
+    elif new_offer is not None and get_quantity(dossier) > 1:
+        present_group_quote(dossier, new_offer)
+    final_reply = dossier["agent_results"]["Voice_Sales"]["reply"]
+    refresh_intelligence(dossier, message, final_reply)
+    dossier["customer_confirmed"] = False
+    dossier["dossier_status"] = "AWAITING_CUSTOMER_CONFIRMATION"
+    log_event("STATUS_CHANGE", "Waiting for customer confirmation.")
     return dossier

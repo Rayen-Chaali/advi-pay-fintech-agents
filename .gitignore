@@ -1,22 +1,42 @@
-# Secrets (clés API)
+# Local secrets
 .env
 .env.*
 !.env.example
 
-# Environnements Python
+# Python environments
 venv/
 .venv/
 __pycache__/
 *.pyc
 
-# Logs locaux
+# Local logs
 journal.txt
 
-# Éditeurs et systèmes
+# Editors and operating systems
 .vscode/
 .DS_Store
 Thumbs.db
 
-# Autres
+# Other generated files
 node_modules/
 Hrissa-Hacks/
+# Local databases
+/data/
+*.sqlite
+*.sqlite3
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+*.sqlite3-journal
+*.sqlite3-wal
+*.sqlite3-shm
+*.sqlite-journal
+*.sqlite-wal
+*.sqlite-shm
+
+# Test artifacts
+.pytest_cache/
+.coverage
+htmlcov/.ruff_cache/
+.streamlit/secrets.toml

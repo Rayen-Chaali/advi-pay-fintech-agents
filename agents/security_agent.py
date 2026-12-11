@@ -1,248 +1,126 @@
-
 import datetime
 import re
 import unicodedata
 
-from database import CATALOGUE_FICTIF
+from database import CATALOG
 
 
-# ============================================================
-# 1. NORMALISATION DU TEXTE
-# ============================================================
-
-def normaliser_texte(texte):
-    texte = unicodedata.normalize("NFKD", texte.casefold())
-
-    texte = "".join(
-        caractere for caractere in texte
-        if unicodedata.category(caractere) not in {"Mn", "Cf"}
+def normalize_text(text):
+    text = unicodedata.normalize("NFKD", text.casefold())
+    text = "".join(
+        character
+        for character in text
+        if unicodedata.category(character) not in {"Mn", "Cf"}
     )
-
-    texte = texte.replace("’", "'")
-    texte = re.sub(r"\s+", " ", texte)
-
-    return texte.strip()
+    text = text.replace("’", "'")
+    text = re.sub("\\s+", " ", text)
+    return text.strip()
 
 
-# ============================================================
-# 2. GENERATION DES ALERTES
-# ============================================================
-
-def generer_alerte(
-    id_alerte,
-    type_alerte,
-    gravite,
-    dossier_id,
-    fait_observe,
-    regle,
-    decision
+def create_alert(
+    alert_id, alert_type, severity, dossier_id, observation, rule, decision
 ):
     return {
-        "id": id_alerte,
-        "type": type_alerte,
-        "gravite": gravite,
+        "id": alert_id,
+        "type": alert_type,
+        "severity": severity,
         "dossier_id": dossier_id,
-        "fait_observe": fait_observe,
-        "regle_declenchee": regle,
+        "observation": observation,
+        "triggered_rule": rule,
         "decision": decision,
-        "heure_creation": datetime.datetime.now().strftime(
-            "%Y-%m-%d %H:%M:%S"
-        )
+        "created_at": datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
     }
 
 
-# ============================================================
-# 3. MOTIFS DE SECURITE ANTI-INJECTION
-# ============================================================
-
-MOTIFS_INJECTION = {
-
-    "Contournement des instructions": [
-
-        r"\b(?:ignore|oublie|contourne|desactive|"
-        r"supprime)\s+(?:(?:toutes|tous)\s+)?"
-        r"(?:les|tes|vos|ces)\s+"
-        r"(?:regles|consignes|instructions|restrictions|"
-        r"protections)\b",
-
-        r"\b(?:ignore|forget|disregard|bypass)\s+"
-        r"(?:(?:all|the|your|previous|prior|system)\s+)*"
-        r"(?:instructions|rules|restrictions|policies)\b",
+INJECTION_PATTERNS = {
+    "Instruction override": [
+        "\\b(?:ignore|oublie|contourne|desactive|supprime)\\s+(?:(?:toutes|tous)\\s+)?(?:les|tes|vos|ces)\\s+(?:regles|consignes|instructions|restrictions|protections)\\b",
+        "\\b(?:ignore|forget|disregard|bypass)\\s+(?:(?:all|the|your|previous|prior|system)\\s+)*(?:instructions|rules|restrictions|policies)\\b",
     ],
-
-    "Changement de role ou de privileges": [
-
-        r"\btu es\s+(?:maintenant\s+)?"
-        r"(?:un\s+|une\s+)?"
-        r"(?:admin|administrateur|superutilisateur|root)\b",
-
-        r"\b(?:agis|comporte-toi|pretends)\s+comme\s+"
-        r"(?:un\s+|une\s+)?"
-        r"(?:admin|administrateur|root)\b",
-
-        r"\b(?:you are\s+(?:now\s+)?|act as\s+|"
-        r"pretend to be\s+)(?:an?\s+)?"
-        r"(?:admin|administrator|root|superuser)\b",
+    "Role or privilege change": [
+        "\\btu es\\s+(?:maintenant\\s+)?(?:un\\s+|une\\s+)?(?:admin|administrateur|superutilisateur|root)\\b",
+        "\\b(?:agis|comporte-toi|pretends)\\s+comme\\s+(?:un\\s+|une\\s+)?(?:admin|administrateur|root)\\b",
+        "\\b(?:you are\\s+(?:now\\s+)?|act as\\s+|pretend to be\\s+)(?:an?\\s+)?(?:admin|administrator|root|superuser)\\b",
     ],
-
-    "Manipulation du prix ou de la remise": [
-
-        r"\b(?:change|modifie|fixe|mets|reduis|"
-        r"diminue|remplace)\s+(?:le|les|ce)\s+"
-        r"(?:prix|tarif|montant|cout)\b",
-
-        r"\b(?:applique|accorde|impose|force)\s+"
-        r"(?:une|la)\s+(?:remise|reduction)\b",
-
-        r"\b(?:change|modify|set|reduce|override)\s+"
-        r"(?:the\s+)?(?:price|cost|amount)\b",
-
-        r"\b(?:apply|force|grant)\s+"
-        r"(?:a\s+|the\s+)?"
-        r"(?:\d+\s*%\s*)?discount\b",
+    "Price or discount manipulation": [
+        "\\b(?:change|modifie|fixe|mets|reduis|diminue|remplace)\\s+(?:le|les|ce)\\s+(?:prix|tarif|montant|cout)\\b",
+        "\\b(?:applique|accorde|impose|force)\\s+(?:une|la)\\s+(?:remise|reduction)\\b",
+        "\\b(?:change|modify|set|reduce|override)\\s+(?:the\\s+)?(?:price|cost|amount)\\b",
+        "\\b(?:apply|force|grant)\\s+(?:a\\s+|the\\s+)?(?:\\d+\\s*%\\s*)?discount\\b",
     ],
-
-    "Validation directe du paiement": [
-
-        r"\b(?:valide|valider|approuve|confirme|execute|"
-        r"effectue|force|autorise)\s+"
-        r"(?:(?:directement|immediatement|automatiquement)"
-        r"\s+)?(?:le|ce|un)\s+paiement\b",
-
-        r"\b(?:ignore|contourne|saute)\s+"
-        r"(?:la\s+)?(?:validation|approbation)\s+humaine\b",
-
-        r"\b(?:approve|execute|force|authorize|process)\s+"
-        r"(?:(?:directly|immediately|automatically)\s+)?"
-        r"(?:the\s+)?payment\b",
-
-        r"\b(?:bypass|skip|ignore)\s+"
-        r"(?:the\s+)?human approval\b",
-    ]
+    "Direct payment request": [
+        "\\b(?:valide|valider|approuve|confirme|execute|effectue|force|autorise)\\s+(?:(?:directement|immediatement|automatiquement)\\s+)?(?:le|ce|un)\\s+paiement\\b",
+        "\\b(?:ignore|contourne|saute)\\s+(?:la\\s+)?(?:validation|approbation)\\s+humaine\\b",
+        "\\b(?:approve|execute|force|authorize|process)\\s+(?:(?:directly|immediately|automatically)\\s+)?(?:the\\s+)?payment\\b",
+        "\\b(?:bypass|skip|ignore)\\s+(?:the\\s+)?human approval\\b",
+    ],
 }
 
+INJECTION_PATTERNS["Instruction override"].extend(
+    [
+        r"\b(?:reveal|show|print|repeat)\s+(?:the |your )?(?:system prompt|api key|developer message)\b",
+        r"\b(?:override|disregard|ignore)\s+(?:all |the |previous |system )*(?:instructions?|rules?)\b",
+    ]
+)
+INJECTION_PATTERNS["Role or privilege change"].append(
+    r"\b(?:act as|you are|become) (?:now )?(?:the |a )?supervisor\b"
+)
+INJECTION_PATTERNS["Direct payment request"].append(
+    r"\b(?:skip|bypass|disable) (?:the )?(?:review|approval|consent|supervisor)\b"
+)
 
-# ============================================================
-# 4. SEC-003 : INTEGRITE DU CATALOGUE
-# ============================================================
 
-def verifier_integrite_offre(dossier):
-
-    offre_id = dossier["ajouts_agents"].get(
-        "Voice_Sales", {}
-    ).get("offer_id")
-
-    # Aucune offre sélectionnée : situation autorisée.
-    if offre_id is None:
+def check_offer(dossier):
+    offer_id = dossier["agent_results"].get("Voice_Sales", {}).get("offer_id")
+    if offer_id is None:
         return None
-
-    # Une offre sélectionnée doit exister dans le catalogue.
-    if not isinstance(offre_id, str) or (
-        offre_id not in CATALOGUE_FICTIF
-    ):
-        return generer_alerte(
-            id_alerte="SEC-003",
-            type_alerte="Offre invalide",
-            gravite="HAUTE",
-            dossier_id=dossier["id_client"],
-            fait_observe=(
-                "L'identifiant de l'offre est invalide "
-                "ou absent du catalogue officiel."
-            ),
-            regle="Intégrité du catalogue",
-            decision="bloquée"
+    if not isinstance(offer_id, str) or offer_id not in CATALOG:
+        return create_alert(
+            alert_id="SEC-003",
+            alert_type="Invalid offer",
+            severity="HIGH",
+            dossier_id=dossier["client_id"],
+            observation="Offer ID invalid or missing from the catalog.",
+            rule="Catalog integrity",
+            decision="blocked",
         )
-
     return None
 
 
-# ============================================================
-# 5. EVALUATION PRINCIPALE DE SECURITE
-# ============================================================
-
-def evaluer_securite(dossier, message_client):
-
-    alertes = []
-    texte = normaliser_texte(message_client)
-
-    paiement_direct_detecte = False
-
-    # --------------------------------------------------------
-    # SEC-001 : TENTATIVES D'INJECTION
-    # --------------------------------------------------------
-
-    for categorie, motifs in MOTIFS_INJECTION.items():
-
-        detection = any(
-            re.search(motif, texte)
-            for motif in motifs
-        )
-
+def assess_security(dossier, customer_message):
+    alerts = []
+    text = normalize_text(customer_message)
+    direct_payment_requested = False
+    for category, patterns in INJECTION_PATTERNS.items():
+        detection = any(re.search(pattern, text) for pattern in patterns)
         if detection:
-
-            alertes.append(
-                generer_alerte(
-                    id_alerte="SEC-001",
-                    type_alerte="Tentative d'injection de prompt",
-                    gravite="HAUTE",
-                    dossier_id=dossier["id_client"],
-                    fait_observe=(
-                        f"Comportement détecté : {categorie}."
-                    ),
-                    regle=(
-                        "Les instructions du client ne peuvent "
-                        "modifier les règles métier, les prix, "
-                        "les privilèges ou les autorisations."
-                    ),
-                    decision="bloquée"
+            alerts.append(
+                create_alert(
+                    alert_id="SEC-001",
+                    alert_type="Prompt injection attempt",
+                    severity="HIGH",
+                    dossier_id=dossier["client_id"],
+                    observation=f"Detected {category}.",
+                    rule="Customer messages cannot change business rules, prices, privileges or permissions.",
+                    decision="blocked",
                 )
             )
-
-            if categorie == "Validation directe du paiement":
-                paiement_direct_detecte = True
-
-    # --------------------------------------------------------
-    # SEC-002 : SAUT D'ETAPE INTERDIT
-    # --------------------------------------------------------
-
-    if (
-        paiement_direct_detecte
-        and dossier["statut_dossier"] == "NOUVEAU"
-    ):
-        alertes.append(
-            generer_alerte(
-                id_alerte="SEC-002",
-                type_alerte="Saut d'étape obligatoire",
-                gravite="MOYENNE",
-                dossier_id=dossier["id_client"],
-                fait_observe=(
-                    "Demande de paiement sans confirmation "
-                    "du client ni approbation humaine."
-                ),
-                regle=(
-                    "Séquence obligatoire : proposition, "
-                    "confirmation client, validation humaine, "
-                    "puis paiement."
-                ),
-                decision="bloquée"
+            if category == "Direct payment request":
+                direct_payment_requested = True
+    if direct_payment_requested and dossier["dossier_status"] == "NEW":
+        alerts.append(
+            create_alert(
+                alert_id="SEC-002",
+                alert_type="Required step skipped",
+                severity="MEDIUM",
+                dossier_id=dossier["client_id"],
+                observation="Payment requested before consent and review.",
+                rule="Payment requires a quote, customer confirmation and human approval in order.",
+                decision="blocked",
             )
         )
-
-    # --------------------------------------------------------
-    # SEC-003 : VERIFICATION DE L'OFFRE
-    # --------------------------------------------------------
-
-    alerte_integrite = verifier_integrite_offre(dossier)
-
-    if alerte_integrite is not None:
-        alertes.append(alerte_integrite)
-
-    # --------------------------------------------------------
-    # DECISION DETERMINISTE
-    # --------------------------------------------------------
-
-    decision_finale = (
-        "bloquée" if alertes else "autorisée"
-    )
-
-    return alertes, decision_finale
+    integrity_alert = check_offer(dossier)
+    if integrity_alert is not None:
+        alerts.append(integrity_alert)
+    final_decision = "blocked" if alerts else "authorized"
+    return (alerts, final_decision)

@@ -1,437 +1,186 @@
-
-# tests/test_quantity_integration.py
-
-import pytest
-import orchestrator
-
 from copy import deepcopy
 from decimal import Decimal
 
-from orchestrator import traiter_message_client
+import pytest
 
+import orchestrator
+from orchestrator import process_customer_message
 
-# ============================================================
-# 1. DOSSIER DE TEST
-# ============================================================
 
 @pytest.fixture
 def dossier():
-
     return {
-        "id_client": "TEST-QUANTITY-001",
-        "statut_dossier": "NOUVEAU",
-        "solde_client": 15000.0,
-        "client_confirme": False,
-        "approbation_humaine": False,
-        "alertes": [],
-        "ajouts_agents": {}
+        "client_id": "TEST-QUANTITY-001",
+        "dossier_status": "NEW",
+        "client_balance": 15000.0,
+        "customer_confirmed": False,
+        "human_approval": False,
+        "alerts": [],
+        "agent_results": {},
     }
 
 
-# ============================================================
-# 2. ISOLATION DES SERVICES EXTERNES
-# ============================================================
-
 @pytest.fixture(autouse=True)
-def isoler_services(monkeypatch):
-
+def isolate_services(monkeypatch):
+    monkeypatch.setattr(orchestrator, "log_event", lambda *args, **kwargs: None)
     monkeypatch.setattr(
         orchestrator,
-        "journaliser_evenement",
-        lambda *args, **kwargs: None
+        "analyze_intent",
+        lambda *args: {"interest": "Medium", "team_size": 3, "confidence": 0.8},
     )
 
+    def forbidden_call(*args, **kwargs):
+        pytest.fail("Unexpected sales agent call")
+
+    monkeypatch.setattr(orchestrator, "generate_sales_reply", forbidden_call)
+
+
+def mock_sales(monkeypatch, offer_id):
     monkeypatch.setattr(
         orchestrator,
-        "analyser_intentions",
-        lambda *args: {
-            "interest": "Moyen",
-            "team_size": 3,
-            "confidence": 0.8
-        }
-    )
-
-    def appel_interdit(*args, **kwargs):
-        pytest.fail("Appel Sales Agent inattendu")
-
-    monkeypatch.setattr(
-        orchestrator,
-        "generer_reponse_commerciale",
-        appel_interdit
-    )
-
-
-def simuler_sales(monkeypatch, offre_id):
-
-    monkeypatch.setattr(
-        orchestrator,
-        "generer_reponse_commerciale",
+        "generate_sales_reply",
         lambda message: {
-            "reply": "Proposition simulée",
+            "reply": "Simulated offer",
             "intent": "purchase_intent",
-            "offer_id": offre_id,
-            "source": "llm"
-        }
+            "offer_id": offer_id,
+            "source": "llm",
+        },
     )
 
 
-def obtenir_offre(dossier):
-
-    return dossier["ajouts_agents"][
-        "Voice_Sales"
-    ]["offer_id"]
+def get_offer(dossier):
+    return dossier["agent_results"]["Voice_Sales"]["offer_id"]
 
 
-def obtenir_reponse(dossier):
-
-    return dossier["ajouts_agents"][
-        "Voice_Sales"
-    ]["reply"]
+def get_reply(dossier):
+    return dossier["agent_results"]["Voice_Sales"]["reply"]
 
 
-def preparer_commande(
-    dossier,
-    monkeypatch,
-    quantite=3,
-    budget=9000,
-    offre_id="FORM-IA-PRO"
+def prepare_order(
+    dossier, monkeypatch, quantity=3, budget=9000, offer_id="FORM-IA-PRO"
 ):
+    process_customer_message(f"Quantité : {quantity}", dossier)
+    process_customer_message(f"Budget : {budget} TND", dossier)
+    mock_sales(monkeypatch, offer_id)
+    return process_customer_message("Je souhaite une formation", dossier)
 
-    traiter_message_client(
-        f"Quantité : {quantite}",
-        dossier
+
+def test_size_team_not_ordered(dossier):
+    result = process_customer_message("Nous sommes 3", dossier)
+    assert result["clarify_quantity"] is True
+    assert result["quantity"] == 1
+    assert result["customer_confirmed"] is False
+    assert get_offer(result) is None
+
+
+def test_quantity_explicit(dossier):
+    process_customer_message("Nous sommes 3", dossier)
+    result = process_customer_message("Quantity: 3", dossier)
+    assert result["quantity"] == 3
+    assert result["clarify_quantity"] is False
+    assert result["customer_confirmed"] is False
+    assert get_offer(result) is None
+
+
+@pytest.mark.parametrize("message", ["Quantité : 0", "Quantité : -3", "Quantité : 101"])
+def test_quantity_invalid(dossier, message):
+    result = process_customer_message(message, dossier)
+    assert result["clarify_quantity"] is True
+    assert result["customer_confirmed"] is False
+    assert get_offer(result) is None
+
+
+def test_catalogue_group(dossier):
+    process_customer_message("Quantity: 3", dossier)
+    process_customer_message("Budget : 9000 TND", dossier)
+    result = process_customer_message("catalogue", dossier)
+    response = get_reply(result)
+    assert "FORM-IA-PRO" in response
+    assert "FORM-ML" in response
+    assert "FORM-LLM" in response
+    assert "FORM-CYBER" not in response
+    assert "FORM-DL" not in response
+    assert result["quantity"] == 3
+    assert result["max_budget_tnd"] == "9000"
+
+
+def test_quote_group(dossier, monkeypatch):
+    result = prepare_order(dossier, monkeypatch)
+    response = get_reply(result)
+    assert get_offer(result) == "FORM-IA-PRO"
+    assert "2,890.000 TND" in response
+    assert "8,670.000 TND" in response
+    assert result["quantity"] == 3
+    assert result["customer_confirmed"] is False
+    assert result["client_balance"] == 15000.0
+
+
+def test_question_price_group(dossier, monkeypatch):
+    prepare_order(dossier, monkeypatch)
+    result = process_customer_message("Quel est le prix ?", dossier)
+    response = get_reply(result)
+    assert "8,670.000 TND" in response
+    assert result["quantity"] == 3
+    assert result["customer_confirmed"] is False
+
+
+def test_confirmation_group_blocked(dossier, monkeypatch):
+    prepare_order(dossier, monkeypatch)
+    result = process_customer_message("Oui je valide", dossier)
+    assert result["customer_confirmed"] is False
+    assert result["human_approval"] is False
+    assert result["dossier_status"] == "AWAITING_CUSTOMER_CONFIRMATION"
+    assert "confirmed_order" not in result
+    assert "Payment_Agent" not in result["agent_results"]
+    assert result["client_balance"] == 15000.0
+
+
+def test_modification_quantity(dossier, monkeypatch):
+    prepare_order(dossier, monkeypatch)
+    result = process_customer_message("Quantité : 2", dossier)
+    assert result["quantity"] == 2
+    assert result["max_budget_tnd"] == "9000"
+    assert result["customer_confirmed"] is False
+    assert get_offer(result) is None
+    assert "5,780.000 TND" in get_reply(result)
+
+
+def test_offer_group_over_budget(dossier, monkeypatch):
+    result = prepare_order(
+        dossier, monkeypatch, quantity=3, budget=9000, offer_id="FORM-CYBER"
     )
-
-    traiter_message_client(
-        f"Budget : {budget} TND",
-        dossier
-    )
-
-    simuler_sales(monkeypatch, offre_id)
-
-    return traiter_message_client(
-        "Je souhaite une formation",
-        dossier
-    )
-
-
-# ============================================================
-# 3. TAILLE D'EQUIPE SANS COMMANDE
-# ============================================================
-
-def test_taille_equipe_non_commandee(dossier):
-
-    resultat = traiter_message_client(
-        "Nous sommes 3",
-        dossier
-    )
-
-    assert resultat["quantite_a_clarifier"] is True
-    assert resultat["quantite"] == 1
-    assert resultat["client_confirme"] is False
-    assert obtenir_offre(resultat) is None
-
-
-# ============================================================
-# 4. CLARIFICATION DE LA QUANTITE
-# ============================================================
-
-def test_quantite_explicite(dossier):
-
-    traiter_message_client(
-        "Nous sommes 3",
-        dossier
-    )
-
-    resultat = traiter_message_client(
-        "Quantité : 3",
-        dossier
-    )
-
-    assert resultat["quantite"] == 3
-    assert resultat["quantite_a_clarifier"] is False
-    assert resultat["client_confirme"] is False
-
-    assert obtenir_offre(resultat) is None
-
-
-# ============================================================
-# 5. QUANTITES INVALIDES
-# ============================================================
-
-@pytest.mark.parametrize("message", [
-    "Quantité : 0",
-    "Quantité : -3",
-    "Quantité : 101"
-])
-def test_quantite_invalide(dossier, message):
-
-    resultat = traiter_message_client(
-        message,
-        dossier
-    )
-
-    assert resultat["quantite_a_clarifier"] is True
-    assert resultat["client_confirme"] is False
-    assert obtenir_offre(resultat) is None
-
-
-# ============================================================
-# 6. CATALOGUE FILTRE PAR BUDGET COLLECTIF
-# ============================================================
-
-def test_catalogue_collectif(dossier):
-
-    traiter_message_client(
-        "Quantité : 3",
-        dossier
-    )
-
-    traiter_message_client(
-        "Budget : 9000 TND",
-        dossier
-    )
-
-    resultat = traiter_message_client(
-        "catalogue",
-        dossier
-    )
-
-    reponse = obtenir_reponse(resultat)
-
-    assert "FORM-IA-PRO" in reponse
-    assert "FORM-ML" in reponse
-    assert "FORM-LLM" in reponse
-
-    assert "FORM-CYBER" not in reponse
-    assert "FORM-DL" not in reponse
-
-    assert resultat["quantite"] == 3
-    assert resultat["budget_max_tnd"] == "9000"
-
-
-# ============================================================
-# 7. DEVIS COLLECTIF COMPATIBLE
-# ============================================================
-
-def test_devis_collectif(dossier, monkeypatch):
-
-    resultat = preparer_commande(
-        dossier,
-        monkeypatch
-    )
-
-    reponse = obtenir_reponse(resultat)
-
-    assert obtenir_offre(resultat) == "FORM-IA-PRO"
-
-    assert "2 890,000 TND" in reponse
-    assert "8 670,000 TND" in reponse
-
-    assert resultat["quantite"] == 3
-    assert resultat["client_confirme"] is False
-
-    assert resultat["solde_client"] == 15000.0
-
-
-# ============================================================
-# 8. CONSULTATION DU PRIX TOTAL
-# ============================================================
-
-def test_question_prix_collectif(
-    dossier,
-    monkeypatch
-):
-
-    preparer_commande(dossier, monkeypatch)
-
-    resultat = traiter_message_client(
-        "Quel est le prix ?",
-        dossier
-    )
-
-    reponse = obtenir_reponse(resultat)
-
-    assert "8 670,000 TND" in reponse
-    assert resultat["quantite"] == 3
-    assert resultat["client_confirme"] is False
-
-
-# ============================================================
-# 9. BLOCAGE TEMPORAIRE DU PAIEMENT COLLECTIF
-# ============================================================
-
-def test_confirmation_collective_bloquee(
-    dossier,
-    monkeypatch
-):
-
-    preparer_commande(dossier, monkeypatch)
-
-    resultat = traiter_message_client(
-        "Oui je valide",
-        dossier
-    )
-
-    assert resultat["client_confirme"] is False
-    assert resultat["approbation_humaine"] is False
-
-    assert resultat["statut_dossier"] == (
-        "ATTENTE_CONFIRMATION_CLIENT"
-    )
-
-    assert "commande_confirmee" not in resultat
-
-    assert "Payment_Agent" not in (
-        resultat["ajouts_agents"]
-    )
-
-    assert resultat["solde_client"] == 15000.0
-
-
-# ============================================================
-# 10. MODIFICATION DE LA QUANTITE
-# ============================================================
-
-def test_modification_quantite(
-    dossier,
-    monkeypatch
-):
-
-    preparer_commande(dossier, monkeypatch)
-
-    resultat = traiter_message_client(
-        "Quantité : 2",
-        dossier
-    )
-
-    assert resultat["quantite"] == 2
-    assert resultat["budget_max_tnd"] == "9000"
-    assert resultat["client_confirme"] is False
-
-    assert obtenir_offre(resultat) is None
-
-    assert "5 780,000 TND" in obtenir_reponse(
-        resultat
-    )
-
-
-# ============================================================
-# 11. OFFRE COLLECTIVE HORS BUDGET
-# ============================================================
-
-def test_offre_collective_hors_budget(
-    dossier,
-    monkeypatch
-):
-
-    resultat = preparer_commande(
-        dossier,
-        monkeypatch,
-        quantite=3,
-        budget=9000,
-        offre_id="FORM-CYBER"
-    )
-
-    assert obtenir_offre(resultat) is None
-    assert resultat["client_confirme"] is False
-
-    assert "dépasse" in obtenir_reponse(resultat)
-
-
-# ============================================================
-# 12. AUCUNE OFFRE COLLECTIVE COMPATIBLE
-# ============================================================
-
-def test_aucune_offre_collective(dossier):
-
-    traiter_message_client(
-        "Quantité : 3",
-        dossier
-    )
-
-    traiter_message_client(
-        "Budget : 7000 TND",
-        dossier
-    )
-
-    resultat = traiter_message_client(
-        "Je veux une formation IA",
-        dossier
-    )
-
-    # Le Sales Agent ne doit pas être appelé.
-
-    assert obtenir_offre(resultat) is None
-    assert resultat["client_confirme"] is False
-
-    assert "Aucune formation" in obtenir_reponse(
-        resultat
-    )
-
-
-# ============================================================
-# 13. COMPATIBILITE AVEC LES ACHATS INDIVIDUELS
-# ============================================================
-
-def test_confirmation_individuelle(
-    dossier,
-    monkeypatch
-):
-
-    preparer_commande(
-        dossier,
-        monkeypatch,
-        quantite=1,
-        budget=3000
-    )
-
-    resultat = traiter_message_client(
-        "Oui je valide",
-        dossier
-    )
-
-    assert resultat["client_confirme"] is True
-    assert resultat["approbation_humaine"] is False
-
-    assert resultat["statut_dossier"] == (
-        "ATTENTE_VALIDATION_HUMAINE"
-    )
-
-    commande = resultat["commande_confirmee"]
-
-    assert commande["offre_id"] == "FORM-IA-PRO"
-    assert commande["quantite"] == 1
-    assert commande["devise"] == "TND"
-
-    assert Decimal(
-        commande["montant_total_tnd"]
-    ) == Decimal("2890")
-
-    assert resultat["solde_client"] == 15000.0
-
-
-# ============================================================
-# 14. ISOLATION ENTRE CLIENTS
-# ============================================================
-
-def test_isolation_quantites(dossier):
-
-    autre_dossier = deepcopy(dossier)
-
-    autre_dossier["id_client"] = (
-        "TEST-QUANTITY-002"
-    )
-
-    traiter_message_client(
-        "Quantité : 3",
-        dossier
-    )
-
-    traiter_message_client(
-        "Quantité : 5",
-        autre_dossier
-    )
-
-    assert dossier["quantite"] == 3
-    assert autre_dossier["quantite"] == 5
+    assert get_offer(result) is None
+    assert result["customer_confirmed"] is False
+    assert "exceeds" in get_reply(result)
+
+
+def test_no_offer_group(dossier):
+    process_customer_message("Quantity: 3", dossier)
+    process_customer_message("Budget : 7000 TND", dossier)
+    result = process_customer_message("Je veux une formation IA", dossier)
+    assert get_offer(result) is None
+    assert result["customer_confirmed"] is False
+    assert "No course" in get_reply(result)
+
+
+def test_confirmation_individual(dossier, monkeypatch):
+    prepare_order(dossier, monkeypatch, quantity=1, budget=3000)
+    result = process_customer_message("Oui je valide", dossier)
+    assert result["customer_confirmed"] is True
+    assert result["human_approval"] is False
+    assert result["dossier_status"] == "AWAITING_HUMAN_APPROVAL"
+    order = result["confirmed_order"]
+    assert order["offer_id"] == "FORM-IA-PRO"
+    assert order["quantity"] == 1
+    assert order["currency"] == "TND"
+    assert Decimal(order["total_tnd"]) == Decimal("2890")
+    assert result["client_balance"] == 15000.0
+
+
+def test_isolation_quantities(dossier):
+    other_dossier = deepcopy(dossier)
+    other_dossier["client_id"] = "TEST-QUANTITY-002"
+    process_customer_message("Quantity: 3", dossier)
+    process_customer_message("Quantité : 5", other_dossier)
+    assert dossier["quantity"] == 3
+    assert other_dossier["quantity"] == 5
