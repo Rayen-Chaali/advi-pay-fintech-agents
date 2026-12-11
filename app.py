@@ -35,6 +35,14 @@ def afficher_progression():
     
     st.markdown(f"**Progression du dossier :** :{couleur}[{statut.replace('_', ' ')}]")
 
+# MODIFICATION 2 : mise en cache des recommandations.
+# Streamlit ré-exécute les 3 onglets à chaque interaction : sans cache, chaque message
+# du chat déclencherait aussi un appel LLM pour la stratégie (quota consommé 2x plus vite).
+# Ici, l'appel n'est refait que si les métriques changent (ou après 5 minutes).
+@st.cache_data(ttl=300, show_spinner=False)
+def recommandations_en_cache(metriques):
+    return generer_recommandations(metriques)
+
 # --- BARRE LATÉRALE (Contrôles Globaux) ---
 with st.sidebar:
     st.header("⚙️ Contrôles de Démonstration")
@@ -51,7 +59,8 @@ with st.sidebar:
         st.rerun()
         
     st.divider()
-    statut_api = "✅ EN LIGNE (Gemini 1.5)" if os.getenv("GEMINI_API_KEY") else "⚠️ MOCK (Hors-ligne)"
+    # MODIFICATION 1 : le statut reflète maintenant Groq au lieu de Gemini
+    statut_api = "✅ EN LIGNE (Groq)" if os.getenv("GROQ_API_KEY") else "⚠️ MOCK (Hors-ligne)"
     st.metric(label="Statut du système LLM", value=statut_api)
     st.metric(label="Solde Client Actuel", value=f"{st.session_state.dossier_actuel.get('solde_client', 0)} TND")
 
@@ -193,7 +202,8 @@ with tab_dashboard:
     # 3. Stratégie
     st.markdown("### 💡 Recommandations Stratégiques (IA)")
     with st.spinner("Génération des recommandations stratégiques..."):
-        recommandations = generer_recommandations(metriques)
+        # MODIFICATION 2 (suite) : appel via la version en cache
+        recommandations = recommandations_en_cache(metriques)
         for i, reco in enumerate(recommandations.get("recommendations", [])):
             st.info(f"**Action suggérée #{i+1} :** {reco.get('action_suggeree', '')}\n\n*Justification : {reco.get('observation', '')}*\n\n*Indicateur de suivi : {reco.get('indicateur_a_suivre', '')}*")
         

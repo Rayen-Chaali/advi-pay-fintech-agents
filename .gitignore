@@ -1,8 +1,22 @@
+# Secrets (clés API)
 .env
-__pycache__/
-.vscode/
+.env.*
+!.env.example
+
+# Environnements Python
 venv/
-node_modules/
-Hrissa-Hacks/
+.venv/
+__pycache__/
+*.pyc
+
+# Logs locaux
+journal.txt
+
+# Éditeurs et systèmes
+.vscode/
 .DS_Store
 Thumbs.db
+
+# Autres
+node_modules/
+Hrissa-Hacks/

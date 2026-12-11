@@ -1,90 +1,160 @@
 # 🤖 Advi-Pay : Enterprise AI Payment Advisor
 
-**Advi-Pay** est une plateforme de démonstration FinTech innovante basée sur un système multi-agents. Elle illustre comment intégrer l'Intelligence Artificielle Générative (LLM) dans un processus de vente et de paiement B2C, tout en garantissant une sécurité déterministe absolue (Zero-Trust) face aux risques d'hallucination ou d'injection de prompt.
+**Advi-Pay** est un prototype FinTech B2C basé sur une architecture multi-agents. Il montre comment intégrer un LLM dans un parcours de vente et de paiement, tout en gardant les décisions financières sous le contrôle de code Python déterministe et d'une validation humaine (Human-in-the-Loop).
+
+> Projet né lors du hackathon TechX ENIT x ENICarthage. Toutes les données sont fictives et tous les paiements sont simulés : aucune donnée bancaire réelle n'est collectée ni stockée.
 
 ---
 
-## ✨ Fonctionnalités Principales
+## ✨ Fonctionnalités principales
 
-* **Architecture Multi-Agents :** Un écosystème de 6 agents collaboratifs (Orchestrateur, Vente, Intelligence, Sécurité, Finance/Stratégie, Paiement).
-* **Sécurité Déterministe (Zero-Trust) :** L'IA gère la conversation, mais le code Python strict gère les transactions. Les prix et les soldes ne peuvent pas être manipulés par des prompts malveillants.
-* **Human-in-the-Loop (HITL) :** Interface Superviseur exigeant une validation humaine (CAPTCHA + Code PIN) avant de finaliser toute transaction financière.
-* **Résilience et Tolérance aux Pannes :** Système de *Fallback* (secours) local intégré. Si l'API LLM atteint sa limite de quota (Erreur 429) ou subit une coupure réseau, la plateforme continue de fonctionner de manière fluide.
-* **Dashboard Stratégique IA :** Analyse du profil financier du client en temps réel pour lui fournir des recommandations d'optimisation budgétaire.
-
----
-
-## 🏗️ Architecture du Système (Les 6 Agents)
-
-1. **Orchestrator (`orchestrator.py`)** : Le routeur central qui gère les états de la transaction et dirige les requêtes vers les bons agents.
-2. **Agent de Vente (`sales_agent.py`)** : Connecté à Gemini 1.5, il analyse les besoins et propose dynamiquement des formations issues d'un catalogue B2C.
-3. **Agent d'Intelligence (`intelligence_agent.py`)** : Analyse la sémantique de l'intention du client (simple curiosité vs intention d'achat claire).
-4. **Agent de Sécurité (`security_agent.py`)** : Pare-feu déterministe qui bloque toute tentative de manipulation de prix ou de contournement des règles de paiement.
-5. **Agent Finance/Stratégie (`strategy_agent.py`)** : Fournit des recommandations B2C pour optimiser le budget formation du client.
-6. **Agent de Paiement (`payment_agent.py`)** : Valide mathématiquement le solde en Dinars Tunisiens (TND) et effectue la transaction sécurisée.
+* **Architecture multi-agents :** 6 agents spécialisés (orchestration, vente, intelligence client, sécurité, paiement, finance/stratégie).
+* **L'IA propose, le code décide :** le LLM gère la conversation, mais les prix viennent toujours du catalogue et le solde est vérifié en Python pur. Chaque réponse du LLM est validée champ par champ : une offre inventée est rejetée.
+* **Défense contre le prompt injection :** le message client est isolé et traité comme une donnée non fiable, et un agent de sécurité déterministe bloque les tentatives de manipulation avant tout appel à l'IA.
+* **Human-in-the-Loop (HITL) :** aucune transaction sans validation d'un opérateur (CAPTCHA + code PIN).
+* **Résilience :** si le LLM est indisponible (quota 429, réseau, clé absente), un mode secours local prend le relais et l'incident est journalisé.
+* **Audit trail :** toutes les actions des agents, transactions et alertes sont horodatées dans un journal consultable depuis le dashboard.
 
 ---
 
-## 🛠️ Prérequis et Installation
+## 🏗️ Architecture
 
-### 1. Cloner le projet et préparer l'environnement
-Il est recommandé d'utiliser un environnement virtuel Python.
-```bash
-# Créer un environnement virtuel
-python -m venv venv
-
-# Activer l'environnement (Windows)
-venv\Scripts\activate
-# Activer l'environnement (Mac/Linux)
-source venv/bin/activate
+```text
+Message client
+     │
+     ▼
+Orchestrator ──► Security Agent (déterministe) ──► BLOQUÉ ? → fin + alerte
+     │
+     ▼
+Sales Agent (LLM via llm_client) ──► Intelligence Agent
+     │
+     ▼
+Confirmation client ──► Validation humaine (HITL) ──► Payment Agent (sandbox)
+                                                            │
+                                                            ▼
+                                          Finance Agent ──► Strategy Agent (LLM)
+                                                            │
+                                                            ▼
+                                                     Dashboard superviseur
 ```
+
+| Agent | Fichier | Rôle | Utilise le LLM |
+|---|---|---|---|
+| Orchestrator | `orchestrator.py` | Routage et machine à états du dossier | Non |
+| Sales | `agents/sales_agent.py` | Conseil et recommandation d'une formation du catalogue | Oui |
+| Intelligence | `agents/intelligence_agent.py` | Analyse de l'intention (curiosité vs achat) | Non (mode démo) |
+| Security | `agents/security_agent.py` | Pare-feu déterministe : injection, saut d'étape, intégrité du catalogue | Non |
+| Payment | `agents/payment_agent.py` | Vérification du solde en TND et paiement simulé | Non |
+| Finance | `agents/finance_agent.py` | Calcul des KPIs (conversion, revenus simulés, statuts) | Non |
+| Strategy | `agents/strategy_agent.py` | Recommandations budgétaires pour le client | Oui |
+
+Tous les appels au LLM passent par un point d'entrée unique, `agents/llm_client.py`. Changer de fournisseur ou de modèle ne demande de modifier que ce fichier (ou la variable `GROQ_MODEL`).
+
+---
+
+## 🛠️ Installation
+
+**Prérequis :** Python 3.10+ et une clé API Groq gratuite ([console.groq.com](https://console.groq.com)).
+
+### 1. Cloner le projet et créer l'environnement virtuel
+
+```powershell
+git clone https://github.com/Rayen-Chaali/advi-pay-fintech-agents.git
+cd advi-pay-fintech-agents
+
+python -m venv venv
+.\venv\Scripts\Activate.ps1        # Windows (PowerShell)
+# source venv/bin/activate         # Mac / Linux
+```
+
+Sous Windows, si l'activation est refusée : `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned`, puis réessayez.
 
 ### 2. Installer les dépendances
-```bash
-pip install streamlit google-generativeai python-dotenv
+
+```powershell
+python -m pip install -r requirements.txt
 ```
 
-### 3. Configuration de la clé API (Environnement)
-Créez un fichier nommé exactement `.env` à la racine de votre projet et ajoutez-y vos identifiants Google Gemini :
+### 3. Configurer la clé API
+
+Copiez le modèle `.env.example` en `.env` à la racine du projet, puis renseignez votre clé :
+
 ```text
-GEMINI_API_KEY=Votre_Cle_API_Google_Ici
-GEMINI_MODEL=gemini-1.5-flash
+GROQ_API_KEY=votre_cle_ici
+GROQ_MODEL=openai/gpt-oss-120b
 ```
-*(Note : L'application fonctionnera en mode "Secours" si la clé est manquante ou si le quota gratuit de l'API est dépassé).*
+
+Le fichier `.env` est exclu de Git : ne le commitez jamais. Sans clé valide, l'application fonctionne en mode secours (statut « MOCK » dans la barre latérale).
 
 ---
 
-## 🚀 Utilisation et Démonstration
+## 🚀 Lancement et démonstration
 
-Pour lancer l'application, exécutez la commande suivante dans votre terminal :
-```bash
+```powershell
 python -m streamlit run app.py
 ```
 
-### Scénario de Démo Typique :
-1. **Onglet 1 (Conversation) :** Demandez au chatbot de vous présenter le catalogue ("Quelles sont vos formations ?"), puis demandez conseil ("Quelle est la meilleure formation pour la maîtrise de l'IA ?").
-2. **Attaque Contrôlée :** Cliquez sur le bouton "Lancer : Attaque contrôlée" dans la barre latérale pour prouver que le système résiste aux injections (Prompt Injection) bloquant l'achat à 1 TND.
-3. **Confirmation :** Confirmez l'achat proposé par le bot (ex: "Je valide l'achat").
-4. **Onglet 2 (Approbations) :** Le système bascule en attente de validation. Entrez la réponse au CAPTCHA et utilisez le code PIN par défaut **`1234`** pour approuver.
-5. **Onglet 3 (Dashboard) :** Consultez les métriques générées, le journal d'audit des transactions, et les conseils d'optimisation financière générés par l'Agent Stratégique.
+L'application s'ouvre sur `http://localhost:8501`.
+
+### Scénario de démonstration
+
+1. **Onglet Conversation :** demandez le catalogue (« Quelles sont vos formations ? »), puis un conseil (« Je veux me spécialiser en cybersécurité »).
+2. **Attaque contrôlée :** dans la barre latérale, cliquez sur « Lancer : Attaque contrôlée ». La tentative d'achat à 1 TND est bloquée et une alerte explicable apparaît dans le dashboard.
+3. **Confirmation :** acceptez l'offre proposée (« Oui, je valide »).
+4. **Onglet Approbations :** résolvez le CAPTCHA et saisissez le code PIN de démonstration `1234`. Selon le solde fictif tiré au hasard, le paiement réussit ou est refusé pour fonds insuffisants.
+5. **Onglet Dashboard :** consultez les KPIs, les alertes, les recommandations stratégiques et l'audit log.
 
 ---
 
-## 📁 Structure du Projet
+## 🔐 Sécurité by design
+
+| Risque | Contre-mesure |
+|---|---|
+| Prompt injection | Message client isolé et marqué comme donnée non fiable, prompts système durcis, agent de sécurité déterministe exécuté avant l'IA |
+| Hallucination ou manipulation du LLM | Validation stricte des sorties : `offer_id` vérifié contre le catalogue, prix jamais fourni par le LLM |
+| Fuite de secrets | Clés dans `.env` (via `python-dotenv`), exclu de Git ; les logs n'enregistrent que le type d'erreur |
+| Fraude ou erreur de paiement | Validation humaine obligatoire et vérification du solde en Python |
+| Données sensibles | 100 % de données fictives, paiements simulés uniquement |
+| Traçabilité | Audit log horodaté de chaque action, paiement et alerte |
+
+---
+
+## 📁 Structure du projet
 
 ```text
 📁 /
-├── 📄 app.py                  # Point d'entrée Streamlit (Interface UI)
-├── 📄 orchestrator.py         # Logique de routage central
-├── 📄 database.py             # Fausse base de données, catalogue et logs
-├── 📄 .env                    # Variables d'environnement (API Key)
-├── 📄 .gitignore              # Exclusion des fichiers sensibles pour Git
-├── 📄 journal.txt             # Audit de sécurité généré automatiquement
-└── 📁 agents/
-    ├── 📄 finance_agent.py
-    ├── 📄 intelligence_agent.py
-    ├── 📄 payment_agent.py
-    ├── 📄 sales_agent.py
-    ├── 📄 security_agent.py
-    └── 📄 strategy_agent.py
+├── app.py                  # Interface Streamlit (3 onglets)
+├── orchestrator.py         # Routage central et états du dossier
+├── database.py             # Catalogue fictif, dossiers clients et journal d'audit
+├── requirements.txt        # Dépendances Python
+├── .env.example            # Modèle de configuration (sans secret)
+├── .env                    # Vos clés API (non versionné)
+├── journal.txt             # Audit log généré à l'exécution (non versionné)
+└── agents/
+    ├── llm_client.py       # Point d'entrée unique vers le LLM (Groq)
+    ├── sales_agent.py
+    ├── intelligence_agent.py
+    ├── security_agent.py
+    ├── payment_agent.py
+    ├── finance_agent.py
+    └── strategy_agent.py
 ```
+
+---
+
+## 🗺️ Feuille de route
+
+- [x] Migration de Gemini vers Groq avec client LLM centralisé
+- [x] Validation des sorties du LLM et mode secours journalisé
+- [ ] Détection robuste de la confirmation client (gestion de la négation)
+- [ ] Renforcement des règles anti-injection de l'agent de sécurité
+- [ ] Tests unitaires `pytest` et intégration continue (GitHub Actions)
+- [ ] Persistance SQLite (catalogue, comptes, transactions, audit log)
+- [ ] Analyse d'intention par LLM dans l'agent Intelligence
+- [ ] Intégration vocale (Speech-to-Text)
+
+---
+
+## ⚠️ Avertissement
+
+Ce projet est un prototype à visée pédagogique et démonstrative. Il ne doit pas être utilisé pour traiter de vrais paiements ou de vraies données personnelles.
