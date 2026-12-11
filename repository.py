@@ -1,733 +1,355 @@
-
-# repository.py
-
-import uuid
 import json
-
-from pathlib import Path
+import uuid
 from contextlib import closing
+from pathlib import Path
 
-from persistence import (
-    CHEMIN_BASE,
-    initialiser_base,
-    ouvrir_connexion
-)
+from consent import valid_snapshot
+from money import millimes_to_tnd, tnd_to_millimes
+from order_consistency import insert_quote, protect_orders
+from persistence import DATABASE_PATH, audit, initialize_database, open_connection
+from quantity import valid_quantity
 
-from money import (
-    tnd_vers_millimes,
-    millimes_vers_tnd
-)
-
-from quantity import quantite_valide
-
-from consentement import instantane_valide
-
-
-# ============================================================
-# 1. CONFIGURATION
-# ============================================================
-
-STATUTS_CONVERSATION = {
-    "NOUVEAU",
-    "ATTENTE_CONFIRMATION_CLIENT",
-    "ALERTE_SECURITE_BLOQUEE"
-}
-
-CHAMPS_CONVERSATION = {
-    "ajouts_agents",
-    "alertes",
-    "message_original",
-    "decision_securite",
-    "budget_a_clarifier",
-    "quantite_a_clarifier",
-    "devis_presente"
+CONVERSATION_STATUSES = {"NEW", "AWAITING_CUSTOMER_CONFIRMATION", "SECURITY_BLOCKED"}
+CONVERSATION_FIELDS = {
+    "agent_results",
+    "alerts",
+    "original_message",
+    "security_decision",
+    "clarify_budget",
+    "clarify_quantity",
+    "presented_quote",
 }
 
 
-# ============================================================
-# 2. VALIDATION DES IDENTIFIANTS
-# ============================================================
-
-def valider_identifiant(valeur):
-
-    if not isinstance(valeur, str):
-        raise ValueError("Identifiant invalide.")
-
-    valeur = valeur.strip()
-
-    if not valeur or len(valeur) > 128:
-        raise ValueError(
-            "Longueur d'identifiant invalide."
-        )
-
-    return valeur
+def validate_id(value):
+    if not isinstance(value, str):
+        raise ValueError("Invalid identifier.")
+    value = value.strip()
+    if not value or len(value) > 128:
+        raise ValueError("Invalid identifier length.")
+    return value
 
 
-def generer_identifiant(prefixe):
+def new_id(prefix):
+    return f"{prefix}-{uuid.uuid4().hex.upper()}"
 
-    return f"{prefixe}-{uuid.uuid4().hex.upper()}"
 
-
-# ============================================================
-# 3. REQUETE DE LECTURE
-# ============================================================
-
-REQUETE_DOSSIER = """
+DOSSIER_QUERY = """
     SELECT
-        d.id_dossier,
-        d.id_client,
+        d.dossier_id,
+        d.version,
+        d.client_id,
         d.session,
-        d.statut_dossier,
-        d.budget_max_millimes,
-        d.quantite,
-        d.donnees_json,
-        d.date_creation,
-        d.date_modification,
-        c.solde_millimes
-
+        d.dossier_status,
+        d.max_budget_millimes,
+        d.quantity,
+        d.data_json,
+        d.created_at,
+        d.updated_at,
+        c.balance_millimes
     FROM dossiers AS d
-
     INNER JOIN clients AS c
-        ON c.id_client = d.id_client
+        ON c.client_id = d.client_id
 """
 
 
-# ============================================================
-# 4. VALIDATION DE LA CONVERSATION
-# ============================================================
-
-def valider_conversation(dossier):
-
+def validate_conversation(dossier):
     if not isinstance(dossier, dict):
-        raise ValueError("Dossier invalide.")
-
-    statut = dossier.get("statut_dossier")
-
-    if (
-        not isinstance(statut, str)
-        or statut not in STATUTS_CONVERSATION
-    ):
-        raise ValueError(
-            "Statut conversationnel interdit."
-        )
-
-    # Cette methode ne peut pas sauvegarder
-    # un consentement ou une approbation.
-
-    if (
-        dossier.get("client_confirme", False)
-        is not False
-    ):
-        raise ValueError(
-            "Consentement interdit dans cette methode."
-        )
-
-    if (
-        dossier.get("approbation_humaine", False)
-        is not False
-    ):
-        raise ValueError(
-            "Approbation interdite dans cette methode."
-        )
-
-    if dossier.get("commande_confirmee") is not None:
-        raise ValueError(
-            "Commande confirmee interdite."
-        )
-
-    # Validation du budget.
-
-    budget = dossier.get("budget_max_tnd")
-
-    budget_millimes = (
-        tnd_vers_millimes(budget)
-        if budget is not None
-        else None
-    )
-
-    # Validation de la quantite.
-
-    quantite = dossier.get("quantite")
-
-    if not quantite_valide(quantite):
-        raise ValueError("Quantite invalide.")
-
-    # Validation des indicateurs de clarification.
-
-    budget_a_clarifier = dossier.get(
-        "budget_a_clarifier", False
-    )
-
-    quantite_a_clarifier = dossier.get(
-        "quantite_a_clarifier", False
-    )
-
-    if (
-        type(budget_a_clarifier) is not bool
-        or type(quantite_a_clarifier) is not bool
-    ):
-        raise ValueError(
-            "Indicateur de clarification invalide."
-        )
-
-    # Validation des agents conversationnels.
-
-    agents = dossier.get("ajouts_agents", {})
-
+        raise ValueError("Invalid dossier.")
+    status = dossier.get("dossier_status")
+    if not isinstance(status, str) or status not in CONVERSATION_STATUSES:
+        raise ValueError("Invalid conversation status.")
+    if dossier.get("customer_confirmed", False) is not False:
+        raise ValueError("Consent requires a separate operation.")
+    if dossier.get("human_approval", False) is not False:
+        raise ValueError("Approval requires a separate operation.")
+    if dossier.get("confirmed_order") is not None:
+        raise ValueError("Cannot save a confirmed order here.")
+    budget = dossier.get("max_budget_tnd")
+    budget_millimes = tnd_to_millimes(budget) if budget is not None else None
+    quantity = dossier.get("quantity")
+    if not valid_quantity(quantity):
+        raise ValueError("Invalid quantity.")
+    clarify_budget = dossier.get("clarify_budget", False)
+    clarify_quantity = dossier.get("clarify_quantity", False)
+    if type(clarify_budget) is not bool or type(clarify_quantity) is not bool:
+        raise ValueError("Invalid clarification flag.")
+    agents = dossier.get("agent_results", {})
     if not isinstance(agents, dict):
-        raise ValueError("Agents invalides.")
-
-    agents_autorises = {
-        "Voice_Sales",
-        "Customer_Intelligence"
-    }
-
-    if not set(agents).issubset(
-        agents_autorises
+        raise ValueError("Invalid agents.")
+    allowed_agents = {"Voice_Sales", "Customer_Intelligence"}
+    if not set(agents).issubset(allowed_agents):
+        raise ValueError("Unauthorized agent.")
+    if not all(isinstance(value, dict) for value in agents.values()):
+        raise ValueError("Invalid agent result.")
+    alerts = dossier.get("alerts", [])
+    if not isinstance(alerts, list) or not all(
+        isinstance(alert, dict) for alert in alerts
     ):
-        raise ValueError(
-            "Agent non autorise dans cette methode."
-        )
-
-    if not all(
-        isinstance(valeur, dict)
-        for valeur in agents.values()
-    ):
-        raise ValueError(
-            "Resultat d'agent invalide."
-        )
-
-    # Validation des alertes.
-
-    alertes = dossier.get("alertes", [])
-
-    if (
-        not isinstance(alertes, list)
-        or not all(
-            isinstance(alerte, dict)
-            for alerte in alertes
-        )
-    ):
-        raise ValueError("Alertes invalides.")
-
-    # Validation du dernier message.
-
-    message = dossier.get("message_original")
-
-    if message is not None and not isinstance(
-        message, str
-    ):
-        raise ValueError("Message invalide.")
-
-    # Validation de l'etat de securite.
-
-    decision = dossier.get("decision_securite")
-
-    if decision not in (
-        None,
-        "autorisée",
-        "bloquée"
-    ):
-        raise ValueError(
-            "Decision de securite invalide."
-        )
-
-    alerte_bloquante = any(
-        alerte.get("decision") == "bloquée"
-        for alerte in alertes
-    )
-
-    if statut == "ALERTE_SECURITE_BLOQUEE":
-
-        if decision != "bloquée":
-            raise ValueError(
-                "Etat de securite incoherent."
-            )
-
-    elif decision == "bloquée" or alerte_bloquante:
-
-        raise ValueError(
-            "Un dossier bloque ne peut rester actif."
-        )
-
-    # Validation du devis provisoire.
-
-    devis = dossier.get("devis_presente")
-
-    if devis is not None:
-
+        raise ValueError("Invalid alerts.")
+    message = dossier.get("original_message")
+    if message is not None and (not isinstance(message, str)):
+        raise ValueError("Invalid message.")
+    decision = dossier.get("security_decision")
+    if decision not in (None, "authorized", "blocked"):
+        raise ValueError("Invalid security decision.")
+    blocking_alert = any(alert.get("decision") == "blocked" for alert in alerts)
+    if status == "SECURITY_BLOCKED":
+        if decision != "blocked":
+            raise ValueError("Inconsistent security state.")
+    elif decision == "blocked" or blocking_alert:
+        raise ValueError("Blocked dossiers cannot remain active.")
+    quote = dossier.get("presented_quote")
+    if quote is not None:
         if (
-            budget_a_clarifier
-            or quantite_a_clarifier
-            or statut != "ATTENTE_CONFIRMATION_CLIENT"
+            clarify_budget
+            or clarify_quantity
+            or status != "AWAITING_CUSTOMER_CONFIRMATION"
         ):
-            raise ValueError(
-                "Devis incompatible avec le dossier."
-            )
-
-        offre_id = agents.get(
-            "Voice_Sales", {}
-        ).get("offer_id")
-
-        if not instantane_valide(
-            devis,
-            offre_id,
-            quantite
-        ):
-            raise ValueError(
-                "Devis provisoire invalide."
-            )
-
-        total = tnd_vers_millimes(
-            devis["montant_total_tnd"]
-        )
-
-        if (
-            budget_millimes is not None
-            and total > budget_millimes
-        ):
-            raise ValueError(
-                "Devis incompatible avec le budget."
-            )
-
-    # Seules les donnees conversationnelles
-    # autorisees sont conservees en JSON.
-
-    donnees = {
-        "ajouts_agents": agents,
-        "alertes": alertes,
-        "message_original": message,
-        "decision_securite": decision,
-        "budget_a_clarifier": budget_a_clarifier,
-        "quantite_a_clarifier": quantite_a_clarifier
+            raise ValueError("Quote incompatible with dossier.")
+        offer_id = agents.get("Voice_Sales", {}).get("offer_id")
+        if not valid_snapshot(quote, offer_id, quantity):
+            raise ValueError("Invalid provisional quote.")
+        total = tnd_to_millimes(quote["total_tnd"])
+        if budget_millimes is not None and total > budget_millimes:
+            raise ValueError("Quote exceeds budget.")
+    data = {
+        "agent_results": agents,
+        "alerts": alerts,
+        "original_message": message,
+        "security_decision": decision,
+        "clarify_budget": clarify_budget,
+        "clarify_quantity": clarify_quantity,
     }
-
-    if devis is not None:
-        donnees["devis_presente"] = devis
-
+    if quote is not None:
+        data["presented_quote"] = quote
     try:
-
-        donnees_json = json.dumps(
-            donnees,
-            ensure_ascii=False,
-            allow_nan=False
-        )
-
-    except (TypeError, ValueError, OverflowError) as erreur:
-
-        raise ValueError(
-            "Donnees conversationnelles invalides."
-        ) from erreur
-
+        data_json = json.dumps(data, ensure_ascii=False, allow_nan=False)
+    except (TypeError, ValueError, OverflowError) as error:
+        raise ValueError("Invalid conversation data.") from error
     return {
-        "statut_dossier": statut,
-        "budget_max_millimes": budget_millimes,
-        "quantite": quantite,
-        "donnees_json": donnees_json
+        "dossier_status": status,
+        "max_budget_millimes": budget_millimes,
+        "quantity": quantity,
+        "data_json": data_json,
     }
 
-
-# ============================================================
-# 5. REPOSITORY
-# ============================================================
 
 class Repository:
-
-    def __init__(self, chemin=CHEMIN_BASE):
-
-        self.chemin = Path(chemin)
-
-        initialiser_base(self.chemin)
-
-    # --------------------------------------------------------
-    # A. CONVERSION DES RESULTATS
-    # --------------------------------------------------------
+    def __init__(self, path=DATABASE_PATH):
+        self.path = Path(path)
+        initialize_database(self.path)
 
     @staticmethod
-    def _convertir_dossier(ligne):
-
-        if ligne is None:
+    def _to_dossier(row):
+        if row is None:
             return None
-
-        budget = ligne["budget_max_millimes"]
-
-        donnees = json.loads(
-            ligne["donnees_json"]
-        )
-
-        if not isinstance(donnees, dict):
-            raise ValueError(
-                "Donnees persistantes invalides."
-            )
-
-        resultat = {
-            "id_dossier": ligne["id_dossier"],
-
-            "id_client": ligne["id_client"],
-
-            "session": ligne["session"],
-
-            "statut_dossier": ligne["statut_dossier"],
-
-            "solde_millimes": ligne["solde_millimes"],
-
-            "solde_client": millimes_vers_tnd(
-                ligne["solde_millimes"]
-            ),
-
-            "budget_max_millimes": budget,
-
-            "budget_max_tnd": (
-                str(millimes_vers_tnd(budget))
-                if budget is not None
-                else None
-            ),
-
-            "quantite": ligne["quantite"],
-
-            "date_creation": ligne["date_creation"],
-
-            "date_modification": ligne[
-                "date_modification"
-            ],
-
-            "ajouts_agents": {},
-
-            "alertes": [],
-
-            "budget_a_clarifier": False,
-
-            "quantite_a_clarifier": False
+        budget = row["max_budget_millimes"]
+        data = json.loads(row["data_json"])
+        if not isinstance(data, dict):
+            raise ValueError("Invalid stored data.")
+        result = {
+            "version": row["version"],
+            "dossier_id": row["dossier_id"],
+            "client_id": row["client_id"],
+            "session": row["session"],
+            "dossier_status": row["dossier_status"],
+            "balance_millimes": row["balance_millimes"],
+            "client_balance": millimes_to_tnd(row["balance_millimes"]),
+            "max_budget_millimes": budget,
+            "max_budget_tnd": str(millimes_to_tnd(budget))
+            if budget is not None
+            else None,
+            "quantity": row["quantity"],
+            "created_at": row["created_at"],
+            "updated_at": row["updated_at"],
+            "agent_results": {},
+            "alerts": [],
+            "clarify_budget": False,
+            "clarify_quantity": False,
         }
+        for field in CONVERSATION_FIELDS:
+            if field in data:
+                result[field] = data[field]
+        return result
 
-        # Le JSON ne peut pas remplacer les champs SQL
-        # faisant autorite : solde, identifiants, statut...
-
-        for champ in CHAMPS_CONVERSATION:
-
-            if champ in donnees:
-
-                resultat[champ] = donnees[champ]
-
-        return resultat
-
-    # --------------------------------------------------------
-    # B. CREATION ATOMIQUE
-    # --------------------------------------------------------
-
-    def creer_dossier(
-        self,
-        id_session,
-        solde_initial
-    ):
-
-        id_session = valider_identifiant(
-            id_session
-        )
-
-        solde_millimes = tnd_vers_millimes(
-            solde_initial
-        )
-
-        id_client = generer_identifiant("CL")
-
-        id_dossier = generer_identifiant("DOS")
-
-        with closing(
-            ouvrir_connexion(self.chemin)
-        ) as conn:
-
+    def create_dossier(self, session_id, opening_balance, *, owner_digest=None):
+        session_id = validate_id(session_id)
+        balance_millimes = tnd_to_millimes(opening_balance)
+        client_id = new_id("CL")
+        dossier_id = new_id("DOS")
+        with closing(open_connection(self.path)) as conn:
             with conn:
-
                 conn.execute("BEGIN IMMEDIATE")
-
                 conn.execute(
                     """
                     INSERT INTO clients (
-                        id_client,
-                        solde_millimes
+                        client_id,
+                        balance_millimes
                     )
                     VALUES (?, ?)
-                    """,
-                    (id_client, solde_millimes)
+                """,
+                    (client_id, balance_millimes),
                 )
-
                 conn.execute(
                     """
                     INSERT INTO dossiers (
-                        id_dossier,
-                        id_client,
+                        dossier_id,
+                        client_id,
                         session,
-                        statut_dossier,
-                        quantite
+                        dossier_status,
+                        quantity,owner_digest
                     )
-                    VALUES (?, ?, ?, ?, ?)
-                    """,
-                    (
-                        id_dossier,
-                        id_client,
-                        id_session,
-                        "NOUVEAU",
-                        1
-                    )
+                    VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                    (dossier_id, client_id, session_id, "NEW", 1, owner_digest),
                 )
-
-                ligne = conn.execute(
-                    REQUETE_DOSSIER
-                    + " WHERE d.id_dossier = ?",
-                    (id_dossier,)
+                audit(conn, dossier_id, "DOSSIER_CREATED")
+                row = conn.execute(
+                    DOSSIER_QUERY + " WHERE d.dossier_id = ?", (dossier_id,)
                 ).fetchone()
+                result = self._to_dossier(row)
+        return result
 
-                resultat = self._convertir_dossier(
-                    ligne
-                )
-
-        return resultat
-
-    # --------------------------------------------------------
-    # C. RECUPERATION D'UN DOSSIER
-    # --------------------------------------------------------
-
-    def obtenir_dossier(self, id_dossier):
-
-        id_dossier = valider_identifiant(
-            id_dossier
-        )
-
-        with closing(
-            ouvrir_connexion(self.chemin)
-        ) as conn:
-
-            ligne = conn.execute(
-                REQUETE_DOSSIER
-                + " WHERE d.id_dossier = ?",
-                (id_dossier,)
+    def get_dossier(self, dossier_id):
+        dossier_id = validate_id(dossier_id)
+        with closing(open_connection(self.path)) as conn:
+            row = conn.execute(
+                DOSSIER_QUERY + " WHERE d.dossier_id = ?", (dossier_id,)
             ).fetchone()
+        return self._to_dossier(row)
 
-        return self._convertir_dossier(ligne)
-
-    # --------------------------------------------------------
-    # D. RECUPERATION D'UN CLIENT
-    # --------------------------------------------------------
-
-    def obtenir_client(self, id_client):
-
-        id_client = valider_identifiant(
-            id_client
-        )
-
-        with closing(
-            ouvrir_connexion(self.chemin)
-        ) as conn:
-
-            ligne = conn.execute(
+    def get_client(self, client_id):
+        client_id = validate_id(client_id)
+        with closing(open_connection(self.path)) as conn:
+            row = conn.execute(
                 """
                 SELECT *
                 FROM clients
-                WHERE id_client = ?
-                """,
-                (id_client,)
+                WHERE client_id = ?
+            """,
+                (client_id,),
             ).fetchone()
-
-        if ligne is None:
+        if row is None:
             return None
-
         return {
-            "id_client": ligne["id_client"],
-
-            "solde_millimes": ligne["solde_millimes"],
-
-            "solde_client": millimes_vers_tnd(
-                ligne["solde_millimes"]
-            ),
-
-            "date_creation": ligne["date_creation"]
+            "client_id": row["client_id"],
+            "balance_millimes": row["balance_millimes"],
+            "client_balance": millimes_to_tnd(row["balance_millimes"]),
+            "created_at": row["created_at"],
         }
 
-    # --------------------------------------------------------
-    # E. SAUVEGARDE CONVERSATIONNELLE
-    # --------------------------------------------------------
-
-    def sauvegarder_conversation(self, dossier):
-
-        donnees = valider_conversation(dossier)
-
-        id_dossier = valider_identifiant(
-            dossier.get("id_dossier")
-        )
-
-        with closing(
-            ouvrir_connexion(self.chemin)
-        ) as conn:
-
+    def save_conversation(self, dossier, *, sync_quote=False):
+        data = validate_conversation(dossier)
+        dossier_id = validate_id(dossier.get("dossier_id"))
+        with closing(open_connection(self.path)) as conn:
             with conn:
-
                 conn.execute("BEGIN IMMEDIATE")
-
-                ligne = conn.execute(
-                    REQUETE_DOSSIER
-                    + " WHERE d.id_dossier = ?",
-                    (id_dossier,)
+                row = conn.execute(
+                    DOSSIER_QUERY + " WHERE d.dossier_id = ?", (dossier_id,)
                 ).fetchone()
-
-                if ligne is None:
-
-                    raise ValueError(
-                        "Dossier inexistant."
-                    )
-
-                # Protection des identifiants.
-
+                if row is None:
+                    raise ValueError("Dossier does not exist.")
                 if (
-                    dossier.get("id_client")
-                    != ligne["id_client"]
-
-                    or dossier.get("session")
-                    != ligne["session"]
+                    dossier.get("client_id") != row["client_id"]
+                    or dossier.get("session") != row["session"]
                 ):
-                    raise ValueError(
-                        "Identite du dossier incoherente."
-                    )
-
-                # Le solde SQLite reste la source de verite.
-
-                if "solde_client" in dossier:
-
-                    solde_recu = tnd_vers_millimes(
-                        dossier["solde_client"]
-                    )
-
-                    if solde_recu != ligne[
-                        "solde_millimes"
-                    ]:
-                        raise ValueError(
-                            "Modification du solde interdite."
-                        )
-
-                if "solde_millimes" in dossier:
-
-                    solde_recu = dossier[
-                        "solde_millimes"
-                    ]
-
+                    raise ValueError("Dossier identity mismatch.")
+                if "client_balance" in dossier:
+                    submitted_balance = tnd_to_millimes(dossier["client_balance"])
+                    if submitted_balance != row["balance_millimes"]:
+                        raise ValueError("Balance changes are prohibited.")
+                if "balance_millimes" in dossier:
+                    submitted_balance = dossier["balance_millimes"]
                     if (
-                        type(solde_recu) is not int
-                        or solde_recu != ligne[
-                            "solde_millimes"
-                        ]
+                        type(submitted_balance) is not int
+                        or submitted_balance != row["balance_millimes"]
                     ):
-                        raise ValueError(
-                            "Modification du solde interdite."
-                        )
-
-                # Un dossier bloque, confirme ou termine
-                # ne peut pas etre reactive par cette methode.
-
-                ancien_statut = ligne["statut_dossier"]
-
-                if ancien_statut not in {
-                    "NOUVEAU",
-                    "ATTENTE_CONFIRMATION_CLIENT"
-                }:
-                    raise ValueError(
-                        "Dossier non modifiable."
-                    )
-
+                        raise ValueError("Balance changes are prohibited.")
+                previous_status = row["dossier_status"]
+                if previous_status not in {"NEW", "AWAITING_CUSTOMER_CONFIRMATION"}:
+                    raise ValueError("Dossier locked.")
                 if (
-                    ancien_statut
-                    == "ATTENTE_CONFIRMATION_CLIENT"
-
-                    and donnees["statut_dossier"]
-                    == "NOUVEAU"
+                    previous_status == "AWAITING_CUSTOMER_CONFIRMATION"
+                    and data["dossier_status"] == "NEW"
                 ):
-                    raise ValueError(
-                        "Transition de statut interdite."
-                    )
-
-                # Mise a jour uniquement des champs
-                # conversationnels autorises.
-
+                    raise ValueError("Invalid status transition.")
+                if (
+                    type(dossier.get("version")) is not int
+                    or dossier["version"] != row["version"]
+                ):
+                    raise ValueError("Stale conversation. Reload the dossier.")
+                active_quote = protect_orders(conn, dossier_id, data)
+                if sync_quote and active_quote is None:
+                    insert_quote(conn, dossier_id, data, new_id("CMD"))
                 conn.execute(
                     """
                     UPDATE dossiers
-
-                    SET statut_dossier = ?,
-                        budget_max_millimes = ?,
-                        quantite = ?,
-                        donnees_json = ?,
-                        date_modification = CURRENT_TIMESTAMP
-
-                    WHERE id_dossier = ?
-                    """,
+                    SET dossier_status = ?,version=version+1,
+                        max_budget_millimes = ?,
+                        quantity = ?,
+                        data_json = ?,
+                        updated_at = CURRENT_TIMESTAMP
+                    WHERE dossier_id = ?
+                """,
                     (
-                        donnees["statut_dossier"],
-                        donnees["budget_max_millimes"],
-                        donnees["quantite"],
-                        donnees["donnees_json"],
-                        id_dossier
+                        data["dossier_status"],
+                        data["max_budget_millimes"],
+                        data["quantity"],
+                        data["data_json"],
+                        dossier_id,
+                    ),
+                )
+                if sync_quote and data["dossier_status"] != "SECURITY_BLOCKED":
+                    turn = json.loads(data["data_json"])
+                    conn.execute(
+                        "INSERT INTO messages VALUES (?,?,?,?)",
+                        (
+                            dossier_id,
+                            row["version"] + 1,
+                            turn["original_message"],
+                            turn["agent_results"]["Voice_Sales"]["reply"],
+                        ),
                     )
-                )
-
-                ligne = conn.execute(
-                    REQUETE_DOSSIER
-                    + " WHERE d.id_dossier = ?",
-                    (id_dossier,)
+                audit(conn, dossier_id, "CONVERSATION_SAVED")
+                if data["dossier_status"] == "SECURITY_BLOCKED":
+                    audit(conn, dossier_id, "SECURITY_BLOCKED")
+                    for alert in dossier.get("alerts", []):
+                        conn.execute(
+                            "INSERT INTO alerts(alert_id,dossier_id,alert_code,severity,decision,details_json) VALUES (?,?,?,?,?,?)",
+                            (
+                                new_id("AL"),
+                                dossier_id,
+                                alert.get("id", "SECURITY"),
+                                "HIGH",
+                                "blocked",
+                                "{}",
+                            ),
+                        )
+                row = conn.execute(
+                    DOSSIER_QUERY + " WHERE d.dossier_id = ?", (dossier_id,)
                 ).fetchone()
+                result = self._to_dossier(row)
+        return result
 
-                resultat = self._convertir_dossier(
-                    ligne
-                )
-
-        return resultat
-
-    # --------------------------------------------------------
-    # F. LISTE DES DOSSIERS
-    # --------------------------------------------------------
-
-    def lister_dossiers(self):
-
-        with closing(
-            ouvrir_connexion(self.chemin)
-        ) as conn:
-
-            lignes = conn.execute(
-                REQUETE_DOSSIER
+    def list_dossiers(self):
+        with closing(open_connection(self.path)) as conn:
+            rows = conn.execute(
+                DOSSIER_QUERY
                 + """
                 ORDER BY
-                    d.date_creation DESC,
-                    d.id_dossier ASC
-                """
+                    d.created_at DESC,
+                    d.dossier_id ASC
+            """
             ).fetchall()
+        return [self._to_dossier(row) for row in rows]
 
-        return [
-            self._convertir_dossier(ligne)
-            for ligne in lignes
-        ]
+    def count_clients(self):
+        with closing(open_connection(self.path)) as conn:
+            result = conn.execute("SELECT COUNT(*) FROM clients").fetchone()
+        return result[0]
 
-    # --------------------------------------------------------
-    # G. COMPTEURS
-    # --------------------------------------------------------
-
-    def compter_clients(self):
-
-        with closing(
-            ouvrir_connexion(self.chemin)
-        ) as conn:
-
-            resultat = conn.execute(
-                "SELECT COUNT(*) FROM clients"
-            ).fetchone()
-
-        return resultat[0]
-
-    def compter_dossiers(self):
-
-        with closing(
-            ouvrir_connexion(self.chemin)
-        ) as conn:
-
-            resultat = conn.execute(
-                "SELECT COUNT(*) FROM dossiers"
-            ).fetchone()
-
-        return resultat[0]
+    def count_dossiers(self):
+        with closing(open_connection(self.path)) as conn:
+            result = conn.execute("SELECT COUNT(*) FROM dossiers").fetchone()
+        return result[0]

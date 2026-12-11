@@ -1,186 +1,59 @@
+from decimal import Context, Decimal, InvalidOperation, localcontext
 
-# money.py
-
-from decimal import (
-    Decimal,
-    InvalidOperation,
-    Context,
-    localcontext
-)
-
-
-# ============================================================
-# 1. CONFIGURATION MONETAIRE
-# ============================================================
-
-DEVISE = "TND"
-
-MILLIMES_PAR_TND = 1000
-
-PRECISION_MONETAIRE = Decimal("0.001")
-
+CURRENCY = "TND"
+MILLIMES_PER_TND = 1000
+MONEY_PRECISION = Decimal("0.001")
 MAX_MILLIMES = 10**15
-
 MAX_TND = Decimal("1000000000000")
 
 
-# ============================================================
-# 2. VALIDATION DES MONTANTS EN TND
-# ============================================================
-
-def valider_montant_tnd(valeur):
-
-    # Les booleens et les objets non numeriques
-    # sont explicitement interdits.
-
-    if type(valeur) not in (
-        int,
-        float,
-        str,
-        Decimal
-    ):
-
-        raise ValueError(
-            "Type de montant invalide."
-        )
-
+def validate_tnd(value):
+    if type(value) not in (int, float, str, Decimal):
+        raise ValueError("Invalid amount type.")
     try:
-
-        montant = Decimal(str(valeur))
-
-        if not montant.is_finite():
-
-            raise ValueError(
-                "Le montant doit etre fini."
-            )
-
-        if montant < 0:
-
-            raise ValueError(
-                "Le montant ne peut pas etre negatif."
-            )
-
-        if montant > MAX_TND:
-
-            raise ValueError(
-                "Le montant depasse la limite autorisee."
-            )
-
-        # Contexte decimal independant du reste
-        # de l'application.
-
+        amount = Decimal(str(value))
+        if not amount.is_finite():
+            raise ValueError("Amount must be finite.")
+        if amount < 0:
+            raise ValueError("Amount cannot be negative.")
+        if amount > MAX_TND:
+            raise ValueError("Amount exceeds the limit.")
         with localcontext(Context(prec=32)):
-
-            montant_quantifie = montant.quantize(
-                PRECISION_MONETAIRE
-            )
-
-        # Aucun arrondi financier automatique.
-
-        if montant_quantifie != montant:
-
-            raise ValueError(
-                "Le montant doit etre exact au millime."
-            )
-
-        return montant_quantifie
-
-    except (InvalidOperation, TypeError) as erreur:
-
-        raise ValueError(
-            "Montant monetaire invalide."
-        ) from erreur
+            quantized = amount.quantize(MONEY_PRECISION)
+        if quantized != amount:
+            raise ValueError("Amount must be exact to the millime.")
+        return quantized
+    except (InvalidOperation, TypeError) as error:
+        raise ValueError("Invalid amount.") from error
 
 
-# ============================================================
-# 3. CONVERSION TND VERS MILLIMES
-# ============================================================
-
-def tnd_vers_millimes(valeur):
-
-    montant = valider_montant_tnd(
-        valeur
-    )
-
+def tnd_to_millimes(value):
+    amount = validate_tnd(value)
     with localcontext(Context(prec=32)):
-
-        millimes = int(
-            montant * MILLIMES_PAR_TND
-        )
-
+        millimes = int(amount * MILLIMES_PER_TND)
     return millimes
 
 
-# ============================================================
-# 4. VALIDATION DES MILLIMES
-# ============================================================
-
-def millimes_valides(valeur):
-
-    return (
-        type(valeur) is int
-        and 0 <= valeur <= MAX_MILLIMES
-    )
+def valid_millimes(value):
+    return type(value) is int and 0 <= value <= MAX_MILLIMES
 
 
-# ============================================================
-# 5. CONVERSION MILLIMES VERS TND
-# ============================================================
-
-def millimes_vers_tnd(millimes):
-
-    if not millimes_valides(millimes):
-
-        raise ValueError(
-            "Nombre de millimes invalide."
-        )
-
-    partie_entiere = (
-        millimes // MILLIMES_PAR_TND
-    )
-
-    partie_decimale = (
-        millimes % MILLIMES_PAR_TND
-    )
-
-    return Decimal(
-        f"{partie_entiere}.{partie_decimale:03d}"
-    )
+def millimes_to_tnd(millimes):
+    if not valid_millimes(millimes):
+        raise ValueError("Invalid millime count.")
+    integer_part = millimes // MILLIMES_PER_TND
+    fraction = millimes % MILLIMES_PER_TND
+    return Decimal(f"{integer_part}.{fraction:03d}")
 
 
-# ============================================================
-# 6. FORMATAGE DES MONTANTS
-# ============================================================
-
-def formater_millimes(millimes):
-
-    if not millimes_valides(millimes):
-
-        raise ValueError(
-            "Nombre de millimes invalide."
-        )
-
-    partie_entiere = (
-        millimes // MILLIMES_PAR_TND
-    )
-
-    partie_decimale = (
-        millimes % MILLIMES_PAR_TND
-    )
-
-    entier_formate = (
-        f"{partie_entiere:,}"
-        .replace(",", " ")
-    )
-
-    return (
-        f"{entier_formate},"
-        f"{partie_decimale:03d} TND"
-    )
+def format_millimes(millimes):
+    if not valid_millimes(millimes):
+        raise ValueError("Invalid millime count.")
+    integer_part = millimes // MILLIMES_PER_TND
+    fraction = millimes % MILLIMES_PER_TND
+    formatted_integer = f"{integer_part:,}"
+    return f"{formatted_integer}.{fraction:03d} TND"
 
 
-def formater_tnd(valeur):
-
-    return formater_millimes(
-        tnd_vers_millimes(valeur)
-    )
+def format_tnd(value):
+    return format_millimes(tnd_to_millimes(value))

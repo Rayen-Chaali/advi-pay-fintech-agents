@@ -1,335 +1,133 @@
-
-# tests/test_repository.py
-
 import sqlite3
+from contextlib import closing
+from decimal import Decimal
 
 import pytest
 
-from decimal import Decimal
-from contextlib import closing
-
+from persistence import open_connection
 from repository import Repository
 
-from persistence import ouvrir_connexion
-
-
-# ============================================================
-# 1. BASE TEMPORAIRE
-# ============================================================
 
 @pytest.fixture
 def repo(tmp_path):
+    return Repository(tmp_path / "repository_test.sqlite3")
 
-    return Repository(
-        tmp_path / "repository_test.sqlite3"
-    )
-
-
-# ============================================================
-# 2. CREATION DES DOSSIERS
-# ============================================================
 
 def test_creation_dossier(repo):
-
-    dossier = repo.creer_dossier(
-        "SESSION-TEST",
-        "15000"
-    )
-
-    assert dossier["id_client"].startswith("CL-")
-
-    assert dossier["id_dossier"].startswith("DOS-")
-
+    dossier = repo.create_dossier("SESSION-TEST", "15000")
+    assert dossier["client_id"].startswith("CL-")
+    assert dossier["dossier_id"].startswith("DOS-")
     assert dossier["session"] == "SESSION-TEST"
-
-    assert dossier["statut_dossier"] == "NOUVEAU"
-
-    assert dossier["quantite"] == 1
-
-    assert dossier["budget_max_tnd"] is None
-
-    assert dossier["solde_millimes"] == 15000000
-
-    assert dossier["solde_client"] == Decimal(
-        "15000.000"
-    )
-
-    assert repo.compter_clients() == 1
-    assert repo.compter_dossiers() == 1
+    assert dossier["dossier_status"] == "NEW"
+    assert dossier["quantity"] == 1
+    assert dossier["max_budget_tnd"] is None
+    assert dossier["balance_millimes"] == 15000000
+    assert dossier["client_balance"] == Decimal("15000.000")
+    assert repo.count_clients() == 1
+    assert repo.count_dossiers() == 1
 
 
-def test_creation_solde_nul(repo):
-
-    dossier = repo.creer_dossier(
-        "SESSION-ZERO",
-        0
-    )
-
-    assert dossier["solde_millimes"] == 0
+def test_creation_balance_zero(repo):
+    dossier = repo.create_dossier("SESSION-ZERO", 0)
+    assert dossier["balance_millimes"] == 0
 
 
 def test_creation_precision_millime(repo):
-
-    dossier = repo.creer_dossier(
-        "SESSION-PRECISION",
-        "3500.125"
-    )
-
-    assert dossier["solde_millimes"] == 3500125
-
-    assert dossier["solde_client"] == Decimal(
-        "3500.125"
-    )
+    dossier = repo.create_dossier("SESSION-PRECISION", "3500.125")
+    assert dossier["balance_millimes"] == 3500125
+    assert dossier["client_balance"] == Decimal("3500.125")
 
 
-def test_identifiants_uniques(repo):
-
-    premier = repo.creer_dossier(
-        "SESSION-001",
-        5000
-    )
-
-    second = repo.creer_dossier(
-        "SESSION-002",
-        5000
-    )
-
-    assert (
-        premier["id_client"]
-        != second["id_client"]
-    )
-
-    assert (
-        premier["id_dossier"]
-        != second["id_dossier"]
-    )
+def test_identifiers_unique(repo):
+    first = repo.create_dossier("SESSION-001", 5000)
+    second = repo.create_dossier("SESSION-002", 5000)
+    assert first["client_id"] != second["client_id"]
+    assert first["dossier_id"] != second["dossier_id"]
 
 
-# ============================================================
-# 3. VALIDATION DES SOLDES
-# ============================================================
-
-@pytest.mark.parametrize("solde", [
-    -1,
-    True,
-    None,
-    "NaN",
-    "0.0001",
-    "1000000000001"
-])
-def test_creation_solde_invalide(repo, solde):
-
+@pytest.mark.parametrize("balance", [-1, True, None, "NaN", "0.0001", "1000000000001"])
+def test_creation_balance_invalid(repo, balance):
     with pytest.raises(ValueError):
-
-        repo.creer_dossier(
-            "SESSION-TEST",
-            solde
-        )
-
-    assert repo.compter_clients() == 0
-    assert repo.compter_dossiers() == 0
+        repo.create_dossier("SESSION-TEST", balance)
+    assert repo.count_clients() == 0
+    assert repo.count_dossiers() == 0
 
 
-# ============================================================
-# 4. VALIDATION DES SESSIONS
-# ============================================================
-
-@pytest.mark.parametrize("session", [
-    "",
-    "   ",
-    None,
-    True,
-    "A" * 129
-])
-def test_session_invalide(repo, session):
-
+@pytest.mark.parametrize("session", ["", "   ", None, True, "A" * 129])
+def test_session_invalid(repo, session):
     with pytest.raises(ValueError):
-
-        repo.creer_dossier(
-            session,
-            5000
-        )
-
-    assert repo.compter_clients() == 0
-    assert repo.compter_dossiers() == 0
+        repo.create_dossier(session, 5000)
+    assert repo.count_clients() == 0
+    assert repo.count_dossiers() == 0
 
 
-# ============================================================
-# 5. RECUPERATION DES DOSSIERS
-# ============================================================
-
-def test_obtenir_dossier(repo):
-
-    dossier = repo.creer_dossier(
-        "SESSION-TEST",
-        5000
-    )
-
-    retrouve = repo.obtenir_dossier(
-        dossier["id_dossier"]
-    )
-
-    assert retrouve == dossier
+def test_get_dossier(repo):
+    dossier = repo.create_dossier("SESSION-TEST", 5000)
+    retrieved = repo.get_dossier(dossier["dossier_id"])
+    assert retrieved == dossier
 
 
-def test_dossier_inexistant(repo):
-
-    assert repo.obtenir_dossier(
-        "DOS-INEXISTANT"
-    ) is None
+def test_dossier_missing(repo):
+    assert repo.get_dossier("DOS-MISSING") is None
 
 
-def test_obtenir_client(repo):
-
-    dossier = repo.creer_dossier(
-        "SESSION-TEST",
-        3500
-    )
-
-    client = repo.obtenir_client(
-        dossier["id_client"]
-    )
-
-    assert client["id_client"] == dossier["id_client"]
-
-    assert client["solde_millimes"] == 3500000
+def test_get_client(repo):
+    dossier = repo.create_dossier("SESSION-TEST", 3500)
+    client = repo.get_client(dossier["client_id"])
+    assert client["client_id"] == dossier["client_id"]
+    assert client["balance_millimes"] == 3500000
 
 
-def test_client_inexistant(repo):
-
-    assert repo.obtenir_client(
-        "CL-INEXISTANT"
-    ) is None
+def test_client_missing(repo):
+    assert repo.get_client("CL-MISSING") is None
 
 
-# ============================================================
-# 6. LISTE DES DOSSIERS
-# ============================================================
-
-def test_liste_vide(repo):
-
-    assert repo.lister_dossiers() == []
-
-    assert repo.compter_clients() == 0
-    assert repo.compter_dossiers() == 0
+def test_list_empty(repo):
+    assert repo.list_dossiers() == []
+    assert repo.count_clients() == 0
+    assert repo.count_dossiers() == 0
 
 
-def test_lister_dossiers(repo):
-
-    premier = repo.creer_dossier(
-        "SESSION-001",
-        5000
-    )
-
-    second = repo.creer_dossier(
-        "SESSION-002",
-        15000
-    )
-
-    dossiers = repo.lister_dossiers()
-
-    identifiants = {
-
-        dossier["id_dossier"]
-
-        for dossier in dossiers
-    }
-
-    assert identifiants == {
-
-        premier["id_dossier"],
-
-        second["id_dossier"]
-    }
-
+def test_list_dossiers(repo):
+    first = repo.create_dossier("SESSION-001", 5000)
+    second = repo.create_dossier("SESSION-002", 15000)
+    dossiers = repo.list_dossiers()
+    identifiers = {dossier["dossier_id"] for dossier in dossiers}
+    assert identifiers == {first["dossier_id"], second["dossier_id"]}
     assert len(dossiers) == 2
 
 
-# ============================================================
-# 7. PERSISTANCE
-# ============================================================
-
-def test_persistance_nouvelle_instance(repo):
-
-    dossier = repo.creer_dossier(
-        "SESSION-PERSISTANCE",
-        15000
-    )
-
-    nouveau_repo = Repository(repo.chemin)
-
-    retrouve = nouveau_repo.obtenir_dossier(
-        dossier["id_dossier"]
-    )
-
-    assert retrouve == dossier
-
-    assert nouveau_repo.compter_clients() == 1
-
-    assert nouveau_repo.compter_dossiers() == 1
+def test_persistence_replacement_instance(repo):
+    dossier = repo.create_dossier("SESSION-PERSISTANCE", 15000)
+    reopened_repo = Repository(repo.path)
+    retrieved = reopened_repo.get_dossier(dossier["dossier_id"])
+    assert retrieved == dossier
+    assert reopened_repo.count_clients() == 1
+    assert reopened_repo.count_dossiers() == 1
 
 
-# ============================================================
-# 8. REQUETES PARAMETREES
-# ============================================================
-
-def test_session_avec_apostrophe(repo):
-
+def test_session_with_apostrophe(repo):
     session = "SESSION-D'ESSAI"
+    dossier = repo.create_dossier(session, 5000)
+    retrieved = repo.get_dossier(dossier["dossier_id"])
+    assert retrieved["session"] == session
+    assert repo.count_clients() == 1
 
-    dossier = repo.creer_dossier(
-        session,
-        5000
-    )
-
-    retrouve = repo.obtenir_dossier(
-        dossier["id_dossier"]
-    )
-
-    assert retrouve["session"] == session
-
-    assert repo.compter_clients() == 1
-
-
-# ============================================================
-# 9. ATOMICITE DE LA CREATION
-# ============================================================
 
 def test_rollback_creation_dossier(repo):
-
-    # Simulation d'une panne pendant
-    # l'insertion du dossier.
-
-    with closing(
-        ouvrir_connexion(repo.chemin)
-    ) as conn:
-
+    with closing(open_connection(repo.path)) as conn:
         with conn:
-
-            conn.execute(
-                """
-                CREATE TRIGGER panne_dossier
+            conn.execute("""
+                CREATE TRIGGER dossier_failure
                 BEFORE INSERT ON dossiers
                 BEGIN
-
                     SELECT RAISE(
                         ABORT,
-                        'Panne simulee'
+                        'Simulated failure'
                     );
-
                 END
-                """
-            )
-
+            """)
     with pytest.raises(sqlite3.IntegrityError):
-
-        repo.creer_dossier(
-            "SESSION-ROLLBACK",
-            15000
-        )
-
-    # Aucun client orphelin ne doit rester.
-
-    assert repo.compter_clients() == 0
-
-    assert repo.compter_dossiers() == 0
+        repo.create_dossier("SESSION-ROLLBACK", 15000)
+    assert repo.count_clients() == 0
+    assert repo.count_dossiers() == 0

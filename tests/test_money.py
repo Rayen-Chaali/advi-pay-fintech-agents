@@ -1,27 +1,20 @@
-
-# tests/test_money.py
+from decimal import Decimal, localcontext
 
 import pytest
 
-from decimal import Decimal, localcontext
-
 from money import (
     MAX_MILLIMES,
-    valider_montant_tnd,
-    tnd_vers_millimes,
-    millimes_vers_tnd,
-    millimes_valides,
-    formater_millimes,
-    formater_tnd
+    format_millimes,
+    format_tnd,
+    millimes_to_tnd,
+    tnd_to_millimes,
+    valid_millimes,
+    validate_tnd,
 )
 
 
-# ============================================================
-# 1. CONVERSIONS TND VERS MILLIMES
-# ============================================================
-
 @pytest.mark.parametrize(
-    "montant, attendu",
+    "amount, expected",
     [
         (0, 0),
         (1, 1000),
@@ -34,189 +27,96 @@ from money import (
         (Decimal("2.345"), 2345),
         (Decimal("1.0000"), 1000),
         ("1000000000000", MAX_MILLIMES),
-        (Decimal("-0.000"), 0)
-    ]
+        (Decimal("-0.000"), 0),
+    ],
 )
-def test_conversion_tnd_millimes(
-    montant,
-    attendu
-):
+def test_conversion_tnd_millimes(amount, expected):
+    result = tnd_to_millimes(amount)
+    assert result == expected
+    assert type(result) is int
 
-    resultat = tnd_vers_millimes(montant)
-
-    assert resultat == attendu
-    assert type(resultat) is int
-
-
-# ============================================================
-# 2. MONTANTS TND INVALIDES
-# ============================================================
-
-@pytest.mark.parametrize("montant", [
-    None,
-    True,
-    False,
-    [],
-    {},
-    -1,
-    "-0.001",
-    "abc",
-    "",
-    "NaN",
-    float("inf"),
-    Decimal("-Infinity"),
-    "0.0001",
-    "1000000000000.001",
-    0.1 + 0.2,
-    "1,250"
-])
-def test_montant_tnd_invalide(montant):
-
-    with pytest.raises(ValueError):
-
-        tnd_vers_millimes(montant)
-
-
-# ============================================================
-# 3. CONVERSIONS MILLIMES VERS TND
-# ============================================================
 
 @pytest.mark.parametrize(
-    "millimes, attendu",
+    "amount",
+    [
+        None,
+        True,
+        False,
+        [],
+        {},
+        -1,
+        "-0.001",
+        "abc",
+        "",
+        "NaN",
+        float("inf"),
+        Decimal("-Infinity"),
+        "0.0001",
+        "1000000000000.001",
+        0.1 + 0.2,
+        "1,250",
+    ],
+)
+def test_amount_tnd_invalid(amount):
+    with pytest.raises(ValueError):
+        tnd_to_millimes(amount)
+
+
+@pytest.mark.parametrize(
+    "millimes, expected",
     [
         (0, Decimal("0.000")),
         (1, Decimal("0.001")),
         (1250, Decimal("1.250")),
         (2890000, Decimal("2890.000")),
         (8670000, Decimal("8670.000")),
-        (
-            MAX_MILLIMES,
-            Decimal("1000000000000.000")
-        )
-    ]
+        (MAX_MILLIMES, Decimal("1000000000000.000")),
+    ],
 )
-def test_conversion_millimes_tnd(
-    millimes,
-    attendu
-):
+def test_conversion_millimes_tnd(millimes, expected):
+    result = millimes_to_tnd(millimes)
+    assert result == expected
+    assert isinstance(result, Decimal)
+    assert result.as_tuple().exponent == -3
+    assert valid_millimes(millimes) is True
 
-    resultat = millimes_vers_tnd(millimes)
-
-    assert resultat == attendu
-
-    assert isinstance(
-        resultat,
-        Decimal
-    )
-
-    assert resultat.as_tuple().exponent == -3
-
-    assert millimes_valides(millimes) is True
-
-
-# ============================================================
-# 4. MILLIMES INVALIDES
-# ============================================================
-
-@pytest.mark.parametrize("millimes", [
-    True,
-    False,
-    None,
-    -1,
-    1.0,
-    "1000",
-    Decimal("1"),
-    MAX_MILLIMES + 1,
-    []
-])
-def test_millimes_invalides(millimes):
-
-    assert millimes_valides(millimes) is False
-
-    with pytest.raises(ValueError):
-
-        millimes_vers_tnd(millimes)
-
-    with pytest.raises(ValueError):
-
-        formater_millimes(millimes)
-
-
-# ============================================================
-# 5. CONVERSIONS ALLER-RETOUR
-# ============================================================
-
-@pytest.mark.parametrize("millimes", [
-    0,
-    1,
-    1001,
-    8670000,
-    MAX_MILLIMES
-])
-def test_conversion_aller_retour(millimes):
-
-    montant = millimes_vers_tnd(
-        millimes
-    )
-
-    resultat = tnd_vers_millimes(
-        montant
-    )
-
-    assert resultat == millimes
-
-
-# ============================================================
-# 6. FORMATAGE MONETAIRE
-# ============================================================
 
 @pytest.mark.parametrize(
-    "millimes, attendu",
-    [
-        (0, "0,000 TND"),
-        (1, "0,001 TND"),
-        (2890000, "2 890,000 TND"),
-        (8670125, "8 670,125 TND")
-    ]
+    "millimes", [True, False, None, -1, 1.0, "1000", Decimal("1"), MAX_MILLIMES + 1, []]
 )
-def test_formatage_monetaire(
-    millimes,
-    attendu
-):
-
-    assert (
-        formater_millimes(millimes)
-        == attendu
-    )
-
-    assert (
-        formater_tnd(
-            millimes_vers_tnd(millimes)
-        )
-        == attendu
-    )
+def test_millimes_invalid(millimes):
+    assert valid_millimes(millimes) is False
+    with pytest.raises(ValueError):
+        millimes_to_tnd(millimes)
+    with pytest.raises(ValueError):
+        format_millimes(millimes)
 
 
-# ============================================================
-# 7. INDEPENDANCE DU CONTEXTE DECIMAL
-# ============================================================
+@pytest.mark.parametrize("millimes", [0, 1, 1001, 8670000, MAX_MILLIMES])
+def test_conversion_round_trip(millimes):
+    amount = millimes_to_tnd(millimes)
+    result = tnd_to_millimes(amount)
+    assert result == millimes
 
-def test_contexte_decimal_independant():
 
-    with localcontext() as contexte:
+@pytest.mark.parametrize(
+    "millimes, expected",
+    [
+        (0, "0.000 TND"),
+        (1, "0.001 TND"),
+        (2890000, "2,890.000 TND"),
+        (8670125, "8,670.125 TND"),
+    ],
+)
+def test_formatting_monetary(millimes, expected):
+    assert format_millimes(millimes) == expected
+    assert format_tnd(millimes_to_tnd(millimes)) == expected
 
-        contexte.prec = 3
 
-        montant = valider_montant_tnd(
-            "8670.125"
-        )
-
-        millimes = tnd_vers_millimes(
-            montant
-        )
-
+def test_context_decimal_independent():
+    with localcontext() as context:
+        context.prec = 3
+        amount = validate_tnd("8670.125")
+        millimes = tnd_to_millimes(amount)
         assert millimes == 8670125
-
-        assert millimes_vers_tnd(
-            millimes
-        ) == Decimal("8670.125")
+        assert millimes_to_tnd(millimes) == Decimal("8670.125")

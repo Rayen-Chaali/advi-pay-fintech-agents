@@ -1,682 +1,372 @@
-
-# tests/test_persistence.py
-
 import sqlite3
-import pytest
-
 from contextlib import closing
 
-from persistence import (
-    initialiser_base,
-    ouvrir_connexion,
-    informations_base
-)
+import pytest
 
-
-# ============================================================
-# 1. BASE TEMPORAIRE DE TEST
-# ============================================================
-
-@pytest.fixture
-def chemin_base(tmp_path):
-
-    chemin = tmp_path / "test_advi_pay.sqlite3"
-
-    initialiser_base(chemin)
-
-    return chemin
+from persistence import database_info, initialize_database, open_connection
 
 
 @pytest.fixture
-def connexion(chemin_base):
+def db_path(tmp_path):
+    path = tmp_path / "test_advi_pay.sqlite3"
+    initialize_database(path)
+    return path
 
-    with closing(
-        ouvrir_connexion(chemin_base)
-    ) as conn:
 
+@pytest.fixture
+def connection(db_path):
+    with closing(open_connection(db_path)) as conn:
         yield conn
 
 
-# ============================================================
-# 2. FONCTIONS UTILITAIRES
-# ============================================================
-
-def ajouter_client(
-    conn,
-    id_client="CL-TEST",
-    solde=15000000
-):
-
+def add_client(conn, client_id="CL-TEST", balance=15000000):
     conn.execute(
         """
         INSERT INTO clients (
-            id_client,
-            solde_millimes
+            client_id,
+            balance_millimes
         )
         VALUES (?, ?)
-        """,
-        (id_client, solde)
+    """,
+        (client_id, balance),
     )
 
 
-def ajouter_dossier(
-    conn,
-    id_dossier="DOS-TEST",
-    id_client="CL-TEST",
-    quantite=3
-):
-
+def add_dossier(conn, dossier_id="DOS-TEST", client_id="CL-TEST", quantity=3):
     conn.execute(
         """
         INSERT INTO dossiers (
-            id_dossier,
-            id_client,
+            dossier_id,
+            client_id,
             session,
-            quantite
+            quantity
         )
         VALUES (?, ?, ?, ?)
-        """,
-        (
-            id_dossier,
-            id_client,
-            "SESSION-TEST",
-            quantite
-        )
+    """,
+        (dossier_id, client_id, "SESSION-TEST", quantity),
     )
 
 
-def ajouter_commande(
+def add_order(
     conn,
-    id_commande="CMD-TEST",
-    id_dossier="DOS-TEST",
-    quantite=3,
-    prix=2890000,
+    order_id="CMD-TEST",
+    dossier_id="DOS-TEST",
+    quantity=3,
+    price=2890000,
     total=8670000,
-    devise="TND",
-    statut="DEVIS"
+    currency="TND",
+    status="QUOTE",
 ):
-
     conn.execute(
         """
-        INSERT INTO commandes (
-            id_commande,
-            id_dossier,
-            offre_id,
-            quantite,
-            prix_unitaire_millimes,
-            montant_total_millimes,
-            devise,
-            statut
+        INSERT INTO orders (
+            order_id,
+            dossier_id,
+            offer_id,
+            quantity,
+            unit_price_millimes,
+            total_millimes,
+            currency,
+            status
         )
         VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-        """,
-        (
-            id_commande,
-            id_dossier,
-            "FORM-IA-PRO",
-            quantite,
-            prix,
-            total,
-            devise,
-            statut
-        )
+    """,
+        (order_id, dossier_id, "FORM-IA-PRO", quantity, price, total, currency, status),
     )
 
 
-def ajouter_transaction(conn, **modifications):
-
-    donnees = {
-        "id_transaction": "TX-TEST",
-        "id_commande": "CMD-TEST",
-        "cle_idempotence": "CLE-TEST",
-        "statut": "REUSSI",
-        "montant_debite_millimes": 8670000,
-        "solde_avant_millimes": 15000000,
-        "solde_apres_millimes": 6330000,
-        "devise": "TND",
-        "motif_refus": None
+def add_transaction(conn, **modifications):
+    data = {
+        "transaction_id": "TX-TEST",
+        "order_id": "CMD-TEST",
+        "idempotency_key": "TEST-KEY",
+        "status": "SUCCESS",
+        "debit_millimes": 8670000,
+        "balance_before_millimes": 15000000,
+        "balance_after_millimes": 6330000,
+        "currency": "TND",
+        "decline_reason": None,
     }
-
-    donnees.update(modifications)
-
+    data.update(modifications)
     conn.execute(
         """
         INSERT INTO transactions (
-            id_transaction,
-            id_commande,
-            cle_idempotence,
-            statut,
-            montant_debite_millimes,
-            solde_avant_millimes,
-            solde_apres_millimes,
-            devise,
-            motif_refus
+            transaction_id,
+            order_id,
+            idempotency_key,
+            status,
+            debit_millimes,
+            balance_before_millimes,
+            balance_after_millimes,
+            currency,
+            decline_reason
         )
         VALUES (
-            :id_transaction,
-            :id_commande,
-            :cle_idempotence,
-            :statut,
-            :montant_debite_millimes,
-            :solde_avant_millimes,
-            :solde_apres_millimes,
-            :devise,
-            :motif_refus
+            :transaction_id,
+            :order_id,
+            :idempotency_key,
+            :status,
+            :debit_millimes,
+            :balance_before_millimes,
+            :balance_after_millimes,
+            :currency,
+            :decline_reason
         )
-        """,
-        donnees
+    """,
+        data,
     )
 
 
 @pytest.fixture
-def commande_preparee(connexion):
-
-    ajouter_client(connexion)
-
-    ajouter_dossier(connexion)
-
-    ajouter_commande(connexion)
-
-    connexion.commit()
-
-    return connexion
+def prepared_order(connection):
+    add_client(connection)
+    add_dossier(connection)
+    add_order(connection)
+    connection.commit()
+    return connection
 
 
-# ============================================================
-# 3. INITIALISATION ET VERSION DU SCHEMA
-# ============================================================
-
-def test_initialisation_base(chemin_base):
-
-    assert chemin_base.exists()
-
-    infos = informations_base(chemin_base)
-
-    assert infos["version_schema"] == 1
-
-    assert infos["integrite"] == "ok"
-
-    assert infos["cles_etrangeres_actives"] is True
-
+def test_initialization_database(db_path):
+    assert db_path.exists()
+    infos = database_info(db_path)
+    assert infos["schema_version"] == 2
+    assert infos["integrity"] == "ok"
+    assert infos["foreign_keys_enabled"] is True
     assert set(infos["tables"]) == {
         "clients",
         "dossiers",
-        "commandes",
-        "consentements",
-        "approbations",
+        "orders",
+        "consents",
+        "approvals",
         "transactions",
-        "alertes",
-        "audit"
+        "alerts",
+        "audit",
+        "messages",
     }
 
 
-def test_initialisation_repetee(chemin_base):
-
-    initialiser_base(chemin_base)
-    initialiser_base(chemin_base)
-
-    infos = informations_base(chemin_base)
-
-    assert len(infos["tables"]) == 8
-
-    assert infos["version_schema"] == 1
+def test_initialization_repeated(db_path):
+    initialize_database(db_path)
+    initialize_database(db_path)
+    infos = database_info(db_path)
+    assert len(infos["tables"]) == 9
+    assert infos["schema_version"] == 2
 
 
-def test_version_non_prise_en_charge(
-    chemin_base,
-    connexion
-):
-
-    connexion.execute(
-        "PRAGMA user_version = 99"
-    )
-
-    connexion.commit()
-
+def test_unsupported_schema_version(db_path, connection):
+    connection.execute("PRAGMA user_version = 99")
+    connection.commit()
     with pytest.raises(RuntimeError):
+        initialize_database(db_path)
 
-        initialiser_base(chemin_base)
 
-
-def test_initialisation_atomique(tmp_path):
-
-    chemin = tmp_path / "schema_incomplet.sqlite3"
-
-    # Creation volontaire d'une table incompatible.
-
-    with closing(
-        ouvrir_connexion(chemin)
-    ) as conn:
-
-        conn.execute(
-            "CREATE TABLE commandes (id TEXT)"
-        )
-
+def test_initialization_atomic(tmp_path):
+    path = tmp_path / "incomplete_schema.sqlite3"
+    with closing(open_connection(path)) as conn:
+        conn.execute("CREATE TABLE orders (id TEXT)")
         conn.commit()
-
-    # L'initialisation doit echouer sans laisser
-    # les nouvelles tables partiellement creees.
-
     with pytest.raises(sqlite3.OperationalError):
-
-        initialiser_base(chemin)
-
-    infos = informations_base(chemin)
-
-    assert infos["version_schema"] == 0
-
-    assert infos["tables"] == ["commandes"]
+        initialize_database(path)
+    infos = database_info(path)
+    assert infos["schema_version"] == 0
+    assert infos["tables"] == ["orders"]
 
 
-def test_cles_etrangeres_nouvelle_connexion(
-    chemin_base
-):
-
-    with closing(
-        ouvrir_connexion(chemin_base)
-    ) as conn:
-
-        valeur = conn.execute(
-            "PRAGMA foreign_keys"
-        ).fetchone()[0]
-
-        assert valeur == 1
+def test_foreign_keys_enabled_on_new_connections(db_path):
+    with closing(open_connection(db_path)) as conn:
+        value = conn.execute("PRAGMA foreign_keys").fetchone()[0]
+        assert value == 1
 
 
-# ============================================================
-# 4. PERSISTANCE APRES FERMETURE
-# ============================================================
-
-def test_persistance_client(chemin_base):
-
-    with closing(
-        ouvrir_connexion(chemin_base)
-    ) as conn:
-
-        ajouter_client(conn)
-
+def test_persistence_client(db_path):
+    with closing(open_connection(db_path)) as conn:
+        add_client(conn)
         conn.commit()
-
-    # Nouvelle connexion a la meme base.
-
-    with closing(
-        ouvrir_connexion(chemin_base)
-    ) as conn:
-
+    with closing(open_connection(db_path)) as conn:
         client = conn.execute(
             """
             SELECT *
             FROM clients
-            WHERE id_client = ?
-            """,
-            ("CL-TEST",)
+            WHERE client_id = ?
+        """,
+            ("CL-TEST",),
         ).fetchone()
-
         assert client is not None
-
-        assert (
-            client["solde_millimes"] == 15000000
-        )
+        assert client["balance_millimes"] == 15000000
 
 
-# ============================================================
-# 5. VALIDATION DES SOLDES
-# ============================================================
-
-@pytest.mark.parametrize("solde", [
-    -1,
-    1000.5,
-    None,
-    1000000000000001
-])
-def test_solde_invalide(connexion, solde):
-
+@pytest.mark.parametrize("balance", [-1, 1000.5, None, 1000000000000001])
+def test_balance_invalid(connection, balance):
     with pytest.raises(sqlite3.IntegrityError):
-
-        ajouter_client(
-            connexion,
-            solde=solde
-        )
+        add_client(connection, balance=balance)
 
 
-def test_solde_nul(connexion):
-
-    ajouter_client(
-        connexion,
-        solde=0
-    )
-
-    client = connexion.execute(
-        "SELECT solde_millimes FROM clients"
-    ).fetchone()
-
-    assert client["solde_millimes"] == 0
+def test_balance_zero(connection):
+    add_client(connection, balance=0)
+    client = connection.execute("SELECT balance_millimes FROM clients").fetchone()
+    assert client["balance_millimes"] == 0
 
 
-# ============================================================
-# 6. VALIDATION DES QUANTITES
-# ============================================================
-
-@pytest.mark.parametrize("quantite", [
-    0,
-    -1,
-    101,
-    2.5,
-    None
-])
-def test_quantite_dossier_invalide(
-    connexion,
-    quantite
-):
-
-    ajouter_client(connexion)
-
+@pytest.mark.parametrize("quantity", [0, -1, 101, 2.5, None])
+def test_quantity_dossier_invalid(connection, quantity):
+    add_client(connection)
     with pytest.raises(sqlite3.IntegrityError):
-
-        ajouter_dossier(
-            connexion,
-            quantite=quantite
-        )
+        add_dossier(connection, quantity=quantity)
 
 
-@pytest.mark.parametrize("quantite", [
-    0,
-    -1,
-    101,
-    2.5,
-    None
-])
-def test_quantite_commande_invalide(
-    connexion,
-    quantite
-):
-
-    ajouter_client(connexion)
-
-    ajouter_dossier(connexion)
-
+@pytest.mark.parametrize("quantity", [0, -1, 101, 2.5, None])
+def test_quantity_order_invalid(connection, quantity):
+    add_client(connection)
+    add_dossier(connection)
     with pytest.raises(sqlite3.IntegrityError):
-
-        ajouter_commande(
-            connexion,
-            quantite=quantite
-        )
+        add_order(connection, quantity=quantity)
 
 
-# ============================================================
-# 7. INTEGRITE DES COMMANDES
-# ============================================================
-
-@pytest.mark.parametrize("modification", [
-    {"total": 1},
-    {"prix": 0, "total": 0},
-    {"devise": "EUR"},
-    {"statut": "INCONNU"}
-])
-def test_commande_invalide(
-    connexion,
-    modification
-):
-
-    ajouter_client(connexion)
-
-    ajouter_dossier(connexion)
-
+@pytest.mark.parametrize(
+    "modification",
+    [
+        {"total": 1},
+        {"price": 0, "total": 0},
+        {"currency": "EUR"},
+        {"status": "UNKNOWN"},
+    ],
+)
+def test_order_invalid(connection, modification):
+    add_client(connection)
+    add_dossier(connection)
     with pytest.raises(sqlite3.IntegrityError):
-
-        ajouter_commande(
-            connexion,
-            **modification
-        )
+        add_order(connection, **modification)
 
 
-def test_commande_valide(commande_preparee):
-
-    commande = commande_preparee.execute(
-        "SELECT * FROM commandes"
-    ).fetchone()
-
-    assert commande["quantite"] == 3
-
-    assert commande["devise"] == "TND"
-
-    assert (
-        commande["montant_total_millimes"]
-        == 8670000
-    )
+def test_order_valid(prepared_order):
+    order = prepared_order.execute("SELECT * FROM orders").fetchone()
+    assert order["quantity"] == 3
+    assert order["currency"] == "TND"
+    assert order["total_millimes"] == 8670000
 
 
-# ============================================================
-# 8. INTEGRITE REFERENTIELLE
-# ============================================================
-
-def test_dossier_client_inexistant(connexion):
-
+def test_dossier_client_missing(connection):
     with pytest.raises(sqlite3.IntegrityError):
-
-        ajouter_dossier(
-            connexion,
-            id_client="CLIENT-INEXISTANT"
-        )
+        add_dossier(connection, client_id="CLIENT-MISSING")
 
 
-def test_commande_dossier_inexistant(connexion):
-
+def test_order_dossier_missing(connection):
     with pytest.raises(sqlite3.IntegrityError):
-
-        ajouter_commande(
-            connexion,
-            id_dossier="DOSSIER-INEXISTANT"
-        )
+        add_order(connection, dossier_id="DOSSIER-MISSING")
 
 
-def test_transaction_commande_inexistante(
-    connexion
-):
-
+def test_transaction_order_missing(connection):
     with pytest.raises(sqlite3.IntegrityError):
-
-        ajouter_transaction(
-            connexion,
-            id_commande="COMMANDE-INEXISTANTE"
-        )
+        add_transaction(connection, order_id="COMMANDE-MISSING")
 
 
-def test_suppression_client_reference(
-    commande_preparee
-):
-
+def test_deletion_client_reference(prepared_order):
     with pytest.raises(sqlite3.IntegrityError):
-
-        commande_preparee.execute(
+        prepared_order.execute(
             """
             DELETE FROM clients
-            WHERE id_client = ?
-            """,
-            ("CL-TEST",)
+            WHERE client_id = ?
+        """,
+            ("CL-TEST",),
         )
 
 
-# ============================================================
-# 9. CONSENTEMENTS ET APPROBATIONS
-# ============================================================
-
-def test_consentement_vide(commande_preparee):
-
+def test_consent_empty(prepared_order):
     with pytest.raises(sqlite3.IntegrityError):
-
-        commande_preparee.execute(
+        prepared_order.execute(
             """
-            INSERT INTO consentements (
-                id_commande,
-                texte_confirmation,
-                instantane_json
+            INSERT INTO consents (
+                order_id,
+                confirmation_text,
+                snapshot_json
             )
             VALUES (?, ?, ?)
-            """,
-            ("CMD-TEST", "   ", "{}")
+        """,
+            ("CMD-TEST", "   ", "{}"),
         )
 
 
-def test_approbation_invalide(commande_preparee):
-
+def test_approval_invalid(prepared_order):
     with pytest.raises(sqlite3.IntegrityError):
-
-        commande_preparee.execute(
+        prepared_order.execute(
             """
-            INSERT INTO approbations (
-                id_commande,
-                id_operateur,
+            INSERT INTO approvals (
+                order_id,
+                operator_id,
                 decision,
-                instantane_json
+                snapshot_json
             )
             VALUES (?, ?, ?, ?)
-            """,
-            (
-                "CMD-TEST",
-                "OPERATEUR-TEST",
-                "INCONNUE",
-                "{}"
-            )
+        """,
+            ("CMD-TEST", "TEST-OPERATOR", "UNKNOWN", "{}"),
         )
 
 
-# ============================================================
-# 10. VALIDATION DES TRANSACTIONS
-# ============================================================
-
-def test_transaction_valide(commande_preparee):
-
-    ajouter_transaction(commande_preparee)
-
-    transaction = commande_preparee.execute(
-        "SELECT * FROM transactions"
-    ).fetchone()
-
-    assert transaction["statut"] == "REUSSI"
-
-    assert (
-        transaction["montant_debite_millimes"]
-        == 8670000
-    )
-
-    assert (
-        transaction["solde_apres_millimes"]
-        == 6330000
-    )
+def test_transaction_valid(prepared_order):
+    add_transaction(prepared_order)
+    transaction = prepared_order.execute("SELECT * FROM transactions").fetchone()
+    assert transaction["status"] == "SUCCESS"
+    assert transaction["debit_millimes"] == 8670000
+    assert transaction["balance_after_millimes"] == 6330000
 
 
-@pytest.mark.parametrize("modification", [
-    {"montant_debite_millimes": -1},
-    {"solde_avant_millimes": -1},
-    {"solde_apres_millimes": -1},
-    {"solde_apres_millimes": 100},
-    {"devise": "USD"},
-    {"statut": "INCONNU"},
-    {"motif_refus": "INCOHERENT"},
-    {
-        "montant_debite_millimes": 0,
-        "solde_apres_millimes": 15000000
-    },
-    {
-        "statut": "REFUSE",
-        "motif_refus": "SOLDE_INSUFFISANT"
-    },
-    {
-        "statut": "REFUSE",
-        "montant_debite_millimes": 0,
-        "solde_apres_millimes": 15000000,
-        "motif_refus": None
-    }
-])
-def test_transaction_invalide(
-    commande_preparee,
-    modification
-):
-
+@pytest.mark.parametrize(
+    "modification",
+    [
+        {"debit_millimes": -1},
+        {"balance_before_millimes": -1},
+        {"balance_after_millimes": -1},
+        {"balance_after_millimes": 100},
+        {"currency": "USD"},
+        {"status": "UNKNOWN"},
+        {"decline_reason": "INCONSISTENT"},
+        {"debit_millimes": 0, "balance_after_millimes": 15000000},
+        {"status": "DECLINED", "decline_reason": "INSUFFICIENT_FUNDS"},
+        {
+            "status": "DECLINED",
+            "debit_millimes": 0,
+            "balance_after_millimes": 15000000,
+            "decline_reason": None,
+        },
+    ],
+)
+def test_transaction_invalid(prepared_order, modification):
     with pytest.raises(sqlite3.IntegrityError):
-
-        ajouter_transaction(
-            commande_preparee,
-            **modification
-        )
+        add_transaction(prepared_order, **modification)
 
 
-# ============================================================
-# 11. PROTECTION CONTRE LES DUPLICATIONS
-# ============================================================
-
-def test_cle_idempotence_unique(
-    commande_preparee
-):
-
-    conn = commande_preparee
-
-    ajouter_transaction(conn)
-
-    ajouter_commande(
-        conn,
-        id_commande="CMD-TEST-2"
-    )
-
-    # Nouvelle commande mais meme cle d'idempotence.
-
+def test_key_idempotence_unique(prepared_order):
+    conn = prepared_order
+    add_transaction(conn)
+    add_order(conn, order_id="CMD-TEST-2", status="CONFIRMED")
     with pytest.raises(sqlite3.IntegrityError):
-
-        ajouter_transaction(
+        add_transaction(
             conn,
-            id_transaction="TX-TEST-2",
-            id_commande="CMD-TEST-2",
-            cle_idempotence="CLE-TEST"
+            transaction_id="TX-TEST-2",
+            order_id="CMD-TEST-2",
+            idempotency_key="TEST-KEY",
         )
 
 
-def test_double_transaction_reussie(
-    commande_preparee
-):
-
-    conn = commande_preparee
-
-    ajouter_transaction(conn)
-
-    # Nouvelle cle d'idempotence,
-    # mais meme commande deja payee.
-
+def test_double_transaction_successful(prepared_order):
+    conn = prepared_order
+    add_transaction(conn)
     with pytest.raises(sqlite3.IntegrityError):
-
-        ajouter_transaction(
-            conn,
-            id_transaction="TX-TEST-2",
-            cle_idempotence="CLE-TEST-2"
-        )
+        add_transaction(conn, transaction_id="TX-TEST-2", idempotency_key="TEST-KEY-2")
 
 
-def test_transaction_refusee_sans_debit(
-    commande_preparee
-):
-
-    conn = commande_preparee
-
-    ajouter_transaction(
+def test_transaction_declined_without_debit(prepared_order):
+    conn = prepared_order
+    add_transaction(
         conn,
-        statut="REFUSE",
-        montant_debite_millimes=0,
-        solde_apres_millimes=15000000,
-        motif_refus="SOLDE_INSUFFISANT"
+        status="DECLINED",
+        debit_millimes=0,
+        balance_after_millimes=15000000,
+        decline_reason="INSUFFICIENT_FUNDS",
     )
-
-    transaction = conn.execute(
-        "SELECT * FROM transactions"
-    ).fetchone()
-
-    assert transaction["statut"] == "REFUSE"
-
+    transaction = conn.execute("SELECT * FROM transactions").fetchone()
+    assert transaction["status"] == "DECLINED"
+    assert transaction["debit_millimes"] == 0
     assert (
-        transaction["montant_debite_millimes"]
-        == 0
-    )
-
-    assert (
-        transaction["solde_avant_millimes"]
-        == transaction["solde_apres_millimes"]
+        transaction["balance_before_millimes"] == transaction["balance_after_millimes"]
     )

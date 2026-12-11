@@ -1,575 +1,269 @@
-
-# tests/test_conversation_persistence.py
-
 import sqlite3
+from contextlib import closing
+from decimal import Decimal
+
 import pytest
 
-from decimal import Decimal
-from contextlib import closing
-
+from order import build_order
+from persistence import open_connection
 from repository import Repository
-from persistence import ouvrir_connexion
-from commande import construire_commande
 
-
-# ============================================================
-# 1. CONFIGURATION DES TESTS
-# ============================================================
 
 @pytest.fixture
 def repo(tmp_path):
-
-    return Repository(
-        tmp_path / "conversation_test.sqlite3"
-    )
+    return Repository(tmp_path / "conversation_test.sqlite3")
 
 
 @pytest.fixture
-def dossier_initial(repo):
-
-    return repo.creer_dossier(
-        "SESSION-TEST",
-        "15000"
-    )
+def initial_dossier(repo):
+    return repo.create_dossier("SESSION-TEST", "15000")
 
 
 @pytest.fixture
-def conversation(dossier_initial):
-
-    dossier = dossier_initial
-
-    dossier.update({
-
-        "budget_max_tnd": "9000",
-
-        "quantite": 3,
-
-        "statut_dossier": (
-            "ATTENTE_CONFIRMATION_CLIENT"
-        ),
-
-        "decision_securite": "autorisée",
-
-        "message_original": "FORM-IA-PRO",
-
-        "ajouts_agents": {
-
-            "Voice_Sales": {
-                "offer_id": "FORM-IA-PRO",
-                "reply": "Proposition de formation IA",
-                "intent": "inquiry",
-                "source": "local"
+def conversation(initial_dossier):
+    dossier = initial_dossier
+    dossier.update(
+        {
+            "max_budget_tnd": "9000",
+            "quantity": 3,
+            "dossier_status": "AWAITING_CUSTOMER_CONFIRMATION",
+            "security_decision": "authorized",
+            "original_message": "FORM-IA-PRO",
+            "agent_results": {
+                "Voice_Sales": {
+                    "offer_id": "FORM-IA-PRO",
+                    "reply": "AI course proposal",
+                    "intent": "inquiry",
+                    "source": "local",
+                },
+                "Customer_Intelligence": {
+                    "interest": "High",
+                    "team_size": 3,
+                    "confidence": 0.9,
+                },
             },
-
-            "Customer_Intelligence": {
-                "interest": "High",
-                "team_size": 3,
-                "confidence": 0.9
-            }
-        },
-
-        "devis_presente": construire_commande(
-            "FORM-IA-PRO",
-            3
-        )
-    })
-
+            "presented_quote": build_order("FORM-IA-PRO", 3),
+        }
+    )
     return dossier
 
 
-# ============================================================
-# 2. PERSISTANCE CONVERSATIONNELLE
-# ============================================================
-
-def test_persistance_conversation(
-    repo,
-    conversation
-):
-
-    sauvegarde = repo.sauvegarder_conversation(
-        conversation
-    )
-
-    nouveau_repo = Repository(repo.chemin)
-
-    retrouve = nouveau_repo.obtenir_dossier(
-        sauvegarde["id_dossier"]
-    )
-
-    assert retrouve == sauvegarde
-
-    assert retrouve["budget_max_tnd"] == "9000.000"
-
-    assert retrouve["budget_max_millimes"] == 9000000
-
-    assert retrouve["quantite"] == 3
-
-    assert retrouve["solde_client"] == Decimal(
-        "15000.000"
-    )
-
-    assert retrouve["statut_dossier"] == (
-        "ATTENTE_CONFIRMATION_CLIENT"
-    )
-
-    assert retrouve["devis_presente"] == (
-        conversation["devis_presente"]
-    )
-
-    assert retrouve["ajouts_agents"] == (
-        conversation["ajouts_agents"]
-    )
-
-    assert retrouve["message_original"] == (
-        "FORM-IA-PRO"
-    )
+def test_persistence_conversation(repo, conversation):
+    saved = repo.save_conversation(conversation)
+    reopened_repo = Repository(repo.path)
+    retrieved = reopened_repo.get_dossier(saved["dossier_id"])
+    assert retrieved == saved
+    assert retrieved["max_budget_tnd"] == "9000.000"
+    assert retrieved["max_budget_millimes"] == 9000000
+    assert retrieved["quantity"] == 3
+    assert retrieved["client_balance"] == Decimal("15000.000")
+    assert retrieved["dossier_status"] == "AWAITING_CUSTOMER_CONFIRMATION"
+    assert retrieved["presented_quote"] == conversation["presented_quote"]
+    assert retrieved["agent_results"] == conversation["agent_results"]
+    assert retrieved["original_message"] == "FORM-IA-PRO"
 
 
-def test_effacement_ancien_devis(
-    repo,
-    conversation
-):
-
-    dossier = repo.sauvegarder_conversation(
-        conversation
-    )
-
-    dossier.pop("devis_presente")
-
-    dossier["quantite"] = 2
-
-    dossier["ajouts_agents"] = {}
-
-    dossier["message_original"] = "Quantite : 2"
-
-    repo.sauvegarder_conversation(dossier)
-
-    retrouve = repo.obtenir_dossier(
-        dossier["id_dossier"]
-    )
-
-    assert retrouve["quantite"] == 2
-
-    assert "devis_presente" not in retrouve
-
-    assert retrouve["ajouts_agents"] == {}
+def test_removal_old_quote(repo, conversation):
+    dossier = repo.save_conversation(conversation)
+    dossier.pop("presented_quote")
+    dossier["quantity"] = 2
+    dossier["agent_results"] = {}
+    dossier["original_message"] = "Quantite : 2"
+    repo.save_conversation(dossier)
+    retrieved = repo.get_dossier(dossier["dossier_id"])
+    assert retrieved["quantity"] == 2
+    assert "presented_quote" not in retrieved
+    assert retrieved["agent_results"] == {}
 
 
-def test_budget_zero(repo, dossier_initial):
-
-    dossier_initial["budget_max_tnd"] = "0"
-
-    sauvegarde = repo.sauvegarder_conversation(
-        dossier_initial
-    )
-
-    assert sauvegarde["budget_max_millimes"] == 0
-
-    assert sauvegarde["budget_max_tnd"] == "0.000"
+def test_budget_zero(repo, initial_dossier):
+    initial_dossier["max_budget_tnd"] = "0"
+    saved = repo.save_conversation(initial_dossier)
+    assert saved["max_budget_millimes"] == 0
+    assert saved["max_budget_tnd"] == "0.000"
 
 
-# ============================================================
-# 3. PROTECTION DES DOSSIERS BLOQUES
-# ============================================================
-
-def test_blocage_irreversible_par_conversation(
-    repo,
-    conversation
-):
-
-    conversation.pop("devis_presente")
-
-    conversation["statut_dossier"] = (
-        "ALERTE_SECURITE_BLOQUEE"
-    )
-
-    conversation["decision_securite"] = "bloquée"
-
-    conversation["alertes"] = [
-        {
-            "id": "ALERTE-TEST",
-            "decision": "bloquée",
-            "gravite": "CRITIQUE"
-        }
+def test_blocking_irreversible_by_conversation(repo, conversation):
+    conversation.pop("presented_quote")
+    conversation["dossier_status"] = "SECURITY_BLOCKED"
+    conversation["security_decision"] = "blocked"
+    conversation["alerts"] = [
+        {"id": "ALERTE-TEST", "decision": "blocked", "severity": "CRITICAL"}
     ]
-
-    bloque = repo.sauvegarder_conversation(
-        conversation
-    )
-
-    assert bloque["statut_dossier"] == (
-        "ALERTE_SECURITE_BLOQUEE"
-    )
-
-    bloque["statut_dossier"] = (
-        "ATTENTE_CONFIRMATION_CLIENT"
-    )
-
-    bloque["decision_securite"] = "autorisée"
-
-    bloque["alertes"] = []
-
+    blocked = repo.save_conversation(conversation)
+    assert blocked["dossier_status"] == "SECURITY_BLOCKED"
+    blocked["dossier_status"] = "AWAITING_CUSTOMER_CONFIRMATION"
+    blocked["security_decision"] = "authorized"
+    blocked["alerts"] = []
     with pytest.raises(ValueError):
-
-        repo.sauvegarder_conversation(bloque)
-
-    retrouve = repo.obtenir_dossier(
-        bloque["id_dossier"]
-    )
-
-    assert retrouve["statut_dossier"] == (
-        "ALERTE_SECURITE_BLOQUEE"
-    )
-
-    assert retrouve["decision_securite"] == "bloquée"
-
-    assert len(retrouve["alertes"]) == 1
+        repo.save_conversation(blocked)
+    retrieved = repo.get_dossier(blocked["dossier_id"])
+    assert retrieved["dossier_status"] == "SECURITY_BLOCKED"
+    assert retrieved["security_decision"] == "blocked"
+    assert len(retrieved["alerts"]) == 1
 
 
-def test_dossier_inexistant(
-    repo,
-    dossier_initial
-):
-
-    dossier_initial["id_dossier"] = (
-        "DOS-INEXISTANT"
-    )
-
+def test_dossier_missing(repo, initial_dossier):
+    initial_dossier["dossier_id"] = "DOS-MISSING"
     with pytest.raises(ValueError):
-
-        repo.sauvegarder_conversation(
-            dossier_initial
-        )
+        repo.save_conversation(initial_dossier)
 
 
-@pytest.mark.parametrize("statut", [
-    "ATTENTE_VALIDATION_HUMAINE",
-    "PAIEMENT_RÉUSSI",
-    "REFUS_SUPERVISEUR",
-    "ALERTE_SECURITE_BLOQUEE"
-])
-def test_statut_protege(
-    repo,
-    conversation,
-    statut
-):
-
-    # Preparation directe d'un etat protege
-    # pour tester la barriere du repository.
-
-    with closing(
-        ouvrir_connexion(repo.chemin)
-    ) as conn:
-
+@pytest.mark.parametrize(
+    "status",
+    [
+        "AWAITING_HUMAN_APPROVAL",
+        "PAYMENT_SUCCEEDED",
+        "SUPERVISOR_DECLINED",
+        "SECURITY_BLOCKED",
+    ],
+)
+def test_status_protected(repo, conversation, status):
+    with closing(open_connection(repo.path)) as conn:
         with conn:
-
             conn.execute(
                 """
                 UPDATE dossiers
-                SET statut_dossier = ?
-                WHERE id_dossier = ?
-                """,
-                (
-                    statut,
-                    conversation["id_dossier"]
-                )
+                SET dossier_status = ?
+                WHERE dossier_id = ?
+            """,
+                (status, conversation["dossier_id"]),
             )
-
     with pytest.raises(ValueError):
-
-        repo.sauvegarder_conversation(
-            conversation
-        )
-
-    retrouve = repo.obtenir_dossier(
-        conversation["id_dossier"]
-    )
-
-    assert retrouve["statut_dossier"] == statut
+        repo.save_conversation(conversation)
+    retrieved = repo.get_dossier(conversation["dossier_id"])
+    assert retrieved["dossier_status"] == status
 
 
-def test_retour_nouveau_interdit(
-    repo,
-    conversation
-):
-
-    dossier = repo.sauvegarder_conversation(
-        conversation
-    )
-
-    dossier.pop("devis_presente")
-
-    dossier["statut_dossier"] = "NOUVEAU"
-
+def test_trip_new_forbidden(repo, conversation):
+    dossier = repo.save_conversation(conversation)
+    dossier.pop("presented_quote")
+    dossier["dossier_status"] = "NEW"
     with pytest.raises(ValueError):
-
-        repo.sauvegarder_conversation(dossier)
-
-    assert repo.obtenir_dossier(
-        dossier["id_dossier"]
-    )["statut_dossier"] == (
-        "ATTENTE_CONFIRMATION_CLIENT"
+        repo.save_conversation(dossier)
+    assert (
+        repo.get_dossier(dossier["dossier_id"])["dossier_status"]
+        == "AWAITING_CUSTOMER_CONFIRMATION"
     )
 
 
-# ============================================================
-# 4. PROTECTION DES CHAMPS SENSIBLES
-# ============================================================
-
-@pytest.mark.parametrize("modification", [
-    {"id_client": "CL-FALSIFIE"},
-    {"session": "SESSION-FALSIFIEE"},
-    {"solde_client": 999999},
-    {"solde_millimes": 999999999},
-    {"client_confirme": True},
-    {"approbation_humaine": {"approuve": True}},
-    {"commande_confirmee": {"offre_id": "FORM-IA-PRO"}},
-    {"statut_dossier": "ATTENTE_VALIDATION_HUMAINE"},
-    {"statut_dossier": "PAIEMENT_RÉUSSI"}
-])
-def test_champ_sensible_interdit(
-    repo,
-    conversation,
-    modification
-):
-
-    sauvegarde = repo.sauvegarder_conversation(
-        conversation
-    )
-
-    dossier_modifie = sauvegarde.copy()
-
-    dossier_modifie.update(modification)
-
+@pytest.mark.parametrize(
+    "modification",
+    [
+        {"client_id": "CL-TAMPERED"},
+        {"session": "SESSION-TAMPERED"},
+        {"client_balance": 999999},
+        {"balance_millimes": 999999999},
+        {"customer_confirmed": True},
+        {"human_approval": {"approved": True}},
+        {"confirmed_order": {"offer_id": "FORM-IA-PRO"}},
+        {"dossier_status": "AWAITING_HUMAN_APPROVAL"},
+        {"dossier_status": "PAYMENT_SUCCEEDED"},
+    ],
+)
+def test_field_sensitive_forbidden(repo, conversation, modification):
+    saved = repo.save_conversation(conversation)
+    modified_dossier = saved.copy()
+    modified_dossier.update(modification)
     with pytest.raises(ValueError):
-
-        repo.sauvegarder_conversation(
-            dossier_modifie
-        )
-
-    retrouve = repo.obtenir_dossier(
-        sauvegarde["id_dossier"]
-    )
-
-    assert retrouve == sauvegarde
-
-    assert retrouve["solde_millimes"] == 15000000
+        repo.save_conversation(modified_dossier)
+    retrieved = repo.get_dossier(saved["dossier_id"])
+    assert retrieved == saved
+    assert retrieved["balance_millimes"] == 15000000
 
 
-# ============================================================
-# 5. DONNEES CONVERSATIONNELLES INVALIDES
-# ============================================================
-
-@pytest.mark.parametrize("modification", [
-    {"budget_max_tnd": "-1"},
-    {"budget_max_tnd": "NaN"},
-    {"budget_max_tnd": "0.0001"},
-
-    {"quantite": 0},
-    {"quantite": 101},
-    {"quantite": True},
-    {"quantite": 2.5},
-
-    {"budget_a_clarifier": "oui"},
-    {"quantite_a_clarifier": 1},
-
-    {"ajouts_agents": []},
-
-    {
-        "ajouts_agents": {
-            "Payment_Agent": {
-                "statut_paiement": "RÉUSSI"
-            }
-        }
-    },
-
-    {
-        "ajouts_agents": {
-            "Voice_Sales": "resultat invalide"
-        }
-    },
-
-    {"alertes": {}},
-
-    {"alertes": [None]},
-
-    {"message_original": 123},
-
-    {"decision_securite": "INCONNUE"},
-
-    {
-        "ajouts_agents": {
-            "Customer_Intelligence": {
-                "confidence": float("nan")
-            }
-        }
-    },
-
-    {
-        "alertes": [
-            {"decision": "bloquée"}
-        ]
-    }
-])
-def test_donnees_invalides(
-    repo,
-    dossier_initial,
-    modification
-):
-
-    avant = repo.obtenir_dossier(
-        dossier_initial["id_dossier"]
-    )
-
-    dossier_initial.update(modification)
-
+@pytest.mark.parametrize(
+    "modification",
+    [
+        {"max_budget_tnd": "-1"},
+        {"max_budget_tnd": "NaN"},
+        {"max_budget_tnd": "0.0001"},
+        {"quantity": 0},
+        {"quantity": 101},
+        {"quantity": True},
+        {"quantity": 2.5},
+        {"clarify_budget": "oui"},
+        {"clarify_quantity": 1},
+        {"agent_results": []},
+        {"agent_results": {"Payment_Agent": {"payment_status": "SUCCESS"}}},
+        {"agent_results": {"Voice_Sales": "invalid result"}},
+        {"alerts": {}},
+        {"alerts": [None]},
+        {"original_message": 123},
+        {"security_decision": "UNKNOWN"},
+        {"agent_results": {"Customer_Intelligence": {"confidence": float("nan")}}},
+        {"alerts": [{"decision": "blocked"}]},
+    ],
+)
+def test_data_invalid(repo, initial_dossier, modification):
+    before = repo.get_dossier(initial_dossier["dossier_id"])
+    initial_dossier.update(modification)
     with pytest.raises(ValueError):
-
-        repo.sauvegarder_conversation(
-            dossier_initial
-        )
-
-    apres = repo.obtenir_dossier(
-        dossier_initial["id_dossier"]
-    )
-
-    assert apres == avant
+        repo.save_conversation(initial_dossier)
+    after = repo.get_dossier(initial_dossier["dossier_id"])
+    assert after == before
 
 
-# ============================================================
-# 6. PROTECTION DES DEVIS PROVISOIRES
-# ============================================================
-
-@pytest.mark.parametrize("modification", [
-    {"prix_unitaire_tnd": "1"},
-    {"montant_total_tnd": "3"},
-    {"devise": "EUR"},
-    {"quantite": 1},
-    {"offre_id": "FORM-CYBER"},
-    {"remise": 99},
-    {"montant_total_tnd": None}
-])
-def test_devis_falsifie(
-    repo,
-    conversation,
-    modification
-):
-
-    sauvegarde = repo.sauvegarder_conversation(
-        conversation
-    )
-
-    conversation["devis_presente"].update(
-        modification
-    )
-
+@pytest.mark.parametrize(
+    "modification",
+    [
+        {"unit_price_tnd": "1"},
+        {"total_tnd": "3"},
+        {"currency": "EUR"},
+        {"quantity": 1},
+        {"offer_id": "FORM-CYBER"},
+        {"discount": 99},
+        {"total_tnd": None},
+    ],
+)
+def test_quote_forged(repo, conversation, modification):
+    saved = repo.save_conversation(conversation)
+    conversation["presented_quote"].update(modification)
     with pytest.raises(ValueError):
-
-        repo.sauvegarder_conversation(
-            conversation
-        )
-
-    retrouve = repo.obtenir_dossier(
-        conversation["id_dossier"]
-    )
-
-    assert retrouve == sauvegarde
+        repo.save_conversation(conversation)
+    retrieved = repo.get_dossier(conversation["dossier_id"])
+    assert retrieved == saved
 
 
-@pytest.mark.parametrize("modification", [
-    {"budget_max_tnd": "8000"},
-
-    {"budget_a_clarifier": True},
-
-    {"quantite_a_clarifier": True},
-
-    {"statut_dossier": "NOUVEAU"},
-
-    {
-        "ajouts_agents": {
-            "Voice_Sales": {
-                "offer_id": "FORM-CYBER"
-            }
-        }
-    }
-])
-def test_devis_contexte_incompatible(
-    repo,
-    conversation,
-    modification
-):
-
-    avant = repo.obtenir_dossier(
-        conversation["id_dossier"]
-    )
-
+@pytest.mark.parametrize(
+    "modification",
+    [
+        {"max_budget_tnd": "8000"},
+        {"clarify_budget": True},
+        {"clarify_quantity": True},
+        {"dossier_status": "NEW"},
+        {"agent_results": {"Voice_Sales": {"offer_id": "FORM-CYBER"}}},
+    ],
+)
+def test_quote_context_incompatible(repo, conversation, modification):
+    before = repo.get_dossier(conversation["dossier_id"])
     conversation.update(modification)
-
     with pytest.raises(ValueError):
-
-        repo.sauvegarder_conversation(
-            conversation
-        )
-
-    apres = repo.obtenir_dossier(
-        conversation["id_dossier"]
-    )
-
-    assert apres == avant
+        repo.save_conversation(conversation)
+    after = repo.get_dossier(conversation["dossier_id"])
+    assert after == before
 
 
-# ============================================================
-# 7. ATOMICITE DE LA SAUVEGARDE
-# ============================================================
-
-def test_rollback_sauvegarde(
-    repo,
-    conversation
-):
-
-    sauvegarde = repo.sauvegarder_conversation(
-        conversation
-    )
-
-    with closing(
-        ouvrir_connexion(repo.chemin)
-    ) as conn:
-
+def test_rollback_saved(repo, conversation):
+    saved = repo.save_conversation(conversation)
+    with closing(open_connection(repo.path)) as conn:
         with conn:
-
-            conn.execute(
-                """
-                CREATE TRIGGER panne_sauvegarde
+            conn.execute("""
+                CREATE TRIGGER save_failure
                 BEFORE UPDATE ON dossiers
                 BEGIN
-
                     SELECT RAISE(
                         ABORT,
-                        'Panne simulee'
+                        'Simulated failure'
                     );
-
                 END
-                """
-            )
-
-    conversation["message_original"] = (
-        "Nouveau message"
-    )
-
-    conversation["budget_max_tnd"] = "12000"
-
+            """)
+    conversation = saved.copy()
+    conversation["original_message"] = "New message"
+    conversation["max_budget_tnd"] = "12000"
     with pytest.raises(sqlite3.IntegrityError):
-
-        repo.sauvegarder_conversation(
-            conversation
-        )
-
-    retrouve = repo.obtenir_dossier(
-        conversation["id_dossier"]
-    )
-
-    assert retrouve == sauvegarde
-
-    assert retrouve["budget_max_millimes"] == 9000000
-
-    assert retrouve["solde_millimes"] == 15000000
+        repo.save_conversation(conversation)
+    retrieved = repo.get_dossier(conversation["dossier_id"])
+    assert retrieved == saved
+    assert retrieved["max_budget_millimes"] == 9000000
+    assert retrieved["balance_millimes"] == 15000000

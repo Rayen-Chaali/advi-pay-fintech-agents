@@ -1,244 +1,138 @@
-
 import pytest
 
-from agents.finance_agent import calculer_metriques
+from agents.finance_agent import calculate_metrics
 
 
-# ============================================================
-# 1. GENERATION DE DOSSIERS FICTIFS
-# ============================================================
-
-def creer_dossier(statut=None, montant=0.0,
-                  interest=None, objection=None):
-
+def create_dossier(status=None, amount=0.0, interest=None, objection=None):
     return {
-        "ajouts_agents": {
-            "Payment_Agent": {
-                "statut_paiement": statut,
-                "montant_traite": montant
-            },
-            "Customer_Intelligence": {
-                "interest": interest,
-                "objections": objection
-            }
+        "agent_results": {
+            "Payment_Agent": {"payment_status": status, "processed_amount": amount},
+            "Customer_Intelligence": {"interest": interest, "objections": objection},
         }
     }
 
 
-# ============================================================
-# 2. ABSENCE DE DONNEES
-# ============================================================
-
-def test_aucun_dossier():
-
-    resultat = calculer_metriques([])
-
-    assert resultat["interactions"] == 0
-    assert resultat["revenus_simules"] == 0.0
-    assert resultat["panier_moyen"] == 0.0
-    assert resultat["taux_conversion_pourcentage"] == 0.0
-    assert resultat["taux_refus_pourcentage"] == 0.0
-    assert resultat["taux_reussite_pourcentage"] == 0.0
+def test_no_dossier():
+    result = calculate_metrics([])
+    assert result["interactions"] == 0
+    assert result["simulated_revenue"] == 0.0
+    assert result["average_order_value"] == 0.0
+    assert result["conversion_percent"] == 0.0
+    assert result["decline_percent"] == 0.0
+    assert result["success_percent"] == 0.0
 
 
-# ============================================================
-# 3. PAIEMENT REUSSI
-# ============================================================
-
-def test_paiement_reussi():
-
-    dossiers = [
-        creer_dossier("RÉUSSI", 3100.0)
-    ]
-
-    resultat = calculer_metriques(dossiers)
-
-    assert resultat["paiements"]["reussis"] == 1
-    assert resultat["revenus_simules"] == 3100.0
-    assert resultat["panier_moyen"] == 3100.0
-    assert resultat["taux_conversion_pourcentage"] == 100.0
+def test_payment_successful():
+    dossiers = [create_dossier("SUCCESS", 3100.0)]
+    result = calculate_metrics(dossiers)
+    assert result["payments"]["successful"] == 1
+    assert result["simulated_revenue"] == 3100.0
+    assert result["average_order_value"] == 3100.0
+    assert result["conversion_percent"] == 100.0
 
 
-# ============================================================
-# 4. DIFFERENTS TYPES DE REFUS
-# ============================================================
-
-@pytest.mark.parametrize("statut", [
-    "REFUSÉ",
-    "REFUSÉ_SOLDE_INSUFFISANT",
-    "REFUSÉ_NON_APPROUVÉ"
-])
-def test_paiement_refuse(statut):
-
-    dossiers = [
-        creer_dossier(statut)
-    ]
-
-    resultat = calculer_metriques(dossiers)
-
-    assert resultat["paiements"]["refuses"] == 1
-    assert resultat["paiements"]["reussis"] == 0
-    assert resultat["revenus_simules"] == 0.0
-    assert resultat["taux_refus_pourcentage"] == 100.0
-    assert resultat["motifs_refus"][statut] == 1
+@pytest.mark.parametrize(
+    "status", ["DECLINED", "DECLINED_INSUFFICIENT_FUNDS", "DECLINED_NOT_APPROVED"]
+)
+def test_payment_rejects(status):
+    dossiers = [create_dossier(status)]
+    result = calculate_metrics(dossiers)
+    assert result["payments"]["declined"] == 1
+    assert result["payments"]["successful"] == 0
+    assert result["simulated_revenue"] == 0.0
+    assert result["decline_percent"] == 100.0
+    assert result["decline_reasons"][status] == 1
 
 
-# ============================================================
-# 5. PAIEMENT EN ATTENTE
-# ============================================================
-
-def test_paiement_en_attente():
-
-    resultat = calculer_metriques([
-        creer_dossier("EN_ATTENTE")
-    ])
-
-    assert resultat["paiements"]["en_attente"] == 1
-    assert resultat["paiements"]["finalises"] == 0
-    assert resultat["taux_reussite_pourcentage"] == 0.0
-    assert resultat["taux_refus_pourcentage"] == 0.0
+def test_payment_in_pending():
+    result = calculate_metrics([create_dossier("PENDING")])
+    assert result["payments"]["pending"] == 1
+    assert result["payments"]["finalized"] == 0
+    assert result["success_percent"] == 0.0
+    assert result["decline_percent"] == 0.0
 
 
-# ============================================================
-# 6. SCENARIO MULTI-DOSSIERS
-# ============================================================
-
-def test_metriques_globales():
-
-    dossiers = [
-        creer_dossier("RÉUSSI", 3000.0)
-        for _ in range(6)
-    ]
-
-    dossiers.extend([
-        creer_dossier("REFUSÉ_SOLDE_INSUFFISANT"),
-        creer_dossier("REFUSÉ_NON_APPROUVÉ"),
-        creer_dossier("EN_ATTENTE"),
-        creer_dossier("EN_ATTENTE")
-    ])
-
-    resultat = calculer_metriques(dossiers)
-
-    assert resultat["interactions"] == 10
-    assert resultat["paiements"]["reussis"] == 6
-    assert resultat["paiements"]["refuses"] == 2
-    assert resultat["paiements"]["en_attente"] == 2
-    assert resultat["paiements"]["finalises"] == 8
-
-    assert resultat["revenus_simules"] == 18000.0
-    assert resultat["panier_moyen"] == 3000.0
-
-    assert resultat["taux_conversion_pourcentage"] == 60.0
-    assert resultat["taux_reussite_pourcentage"] == 75.0
-    assert resultat["taux_refus_pourcentage"] == 25.0
+def test_metrics_global():
+    dossiers = [create_dossier("SUCCESS", 3000.0) for _ in range(6)]
+    dossiers.extend(
+        [
+            create_dossier("DECLINED_INSUFFICIENT_FUNDS"),
+            create_dossier("DECLINED_NOT_APPROVED"),
+            create_dossier("PENDING"),
+            create_dossier("PENDING"),
+        ]
+    )
+    result = calculate_metrics(dossiers)
+    assert result["interactions"] == 10
+    assert result["payments"]["successful"] == 6
+    assert result["payments"]["declined"] == 2
+    assert result["payments"]["pending"] == 2
+    assert result["payments"]["finalized"] == 8
+    assert result["simulated_revenue"] == 18000.0
+    assert result["average_order_value"] == 3000.0
+    assert result["conversion_percent"] == 60.0
+    assert result["success_percent"] == 75.0
+    assert result["decline_percent"] == 25.0
 
 
-# ============================================================
-# 7. PROSPECTS INTERESSES
-# ============================================================
+@pytest.mark.parametrize(
+    "interest, expected",
+    [("High", 1), ("Élevé", 1), ("Medium", 1), ("Low", 0), (None, 0)],
+)
+def test_prospects_interested(interest, expected):
+    result = calculate_metrics([create_dossier(interest=interest)])
+    assert result["interested_prospects"] == expected
 
-@pytest.mark.parametrize("interest, attendu", [
-    ("High", 1),
-    ("Élevé", 1),
-    ("Moyen", 1),
-    ("Low", 0),
-    (None, 0)
-])
-def test_prospects_interesses(interest, attendu):
-
-    resultat = calculer_metriques([
-        creer_dossier(interest=interest)
-    ])
-
-    assert resultat["prospects_interesses"] == attendu
-
-
-# ============================================================
-# 8. ANALYSE DES OBJECTIONS
-# ============================================================
 
 def test_objections():
-
     dossiers = [
-        creer_dossier(objection="Prix trop élevé"),
-        creer_dossier(objection="Manque de temps"),
-        creer_dossier(objection=None)
+        create_dossier(objection="Price too high"),
+        create_dossier(objection="Lack of time"),
+        create_dossier(objection=None),
     ]
-
-    resultat = calculer_metriques(dossiers)
-
-    assert resultat["objections_recueillies"] == [
-        "Prix trop élevé",
-        "Manque de temps"
-    ]
+    result = calculate_metrics(dossiers)
+    assert result["collected_objections"] == ["Price too high", "Lack of time"]
 
 
-# ============================================================
-# 9. REPARTITION DES MOTIFS DE REFUS
-# ============================================================
-
-def test_motifs_refus():
-
+def test_patterns_refusal():
     dossiers = [
-        creer_dossier("REFUSÉ_SOLDE_INSUFFISANT"),
-        creer_dossier("REFUSÉ_SOLDE_INSUFFISANT"),
-        creer_dossier("REFUSÉ_NON_APPROUVÉ")
+        create_dossier("DECLINED_INSUFFICIENT_FUNDS"),
+        create_dossier("DECLINED_INSUFFICIENT_FUNDS"),
+        create_dossier("DECLINED_NOT_APPROVED"),
     ]
-
-    resultat = calculer_metriques(dossiers)
-
-    assert resultat["motifs_refus"] == {
-        "REFUSÉ_SOLDE_INSUFFISANT": 2,
-        "REFUSÉ_NON_APPROUVÉ": 1
+    result = calculate_metrics(dossiers)
+    assert result["decline_reasons"] == {
+        "DECLINED_INSUFFICIENT_FUNDS": 2,
+        "DECLINED_NOT_APPROVED": 1,
     }
 
 
-# ============================================================
-# 10. DOSSIER SANS AGENTS
-# ============================================================
-
-def test_dossier_vide():
-
-    resultat = calculer_metriques([{}])
-
-    assert resultat["interactions"] == 1
-    assert resultat["paiements"]["reussis"] == 0
-    assert resultat["paiements"]["refuses"] == 0
-    assert resultat["revenus_simules"] == 0.0
+def test_dossier_empty():
+    result = calculate_metrics([{}])
+    assert result["interactions"] == 1
+    assert result["payments"]["successful"] == 0
+    assert result["payments"]["declined"] == 0
+    assert result["simulated_revenue"] == 0.0
 
 
-# ============================================================
-# 11. EXCLUSION DES MONTANTS REFUSES
-# ============================================================
-
-def test_revenus_uniquement_paiements_reussis():
-
+def test_revenue_only_payments_successful():
     dossiers = [
-        creer_dossier("RÉUSSI", 3100.0),
-        creer_dossier("REFUSÉ", 2500.0),
-        creer_dossier("EN_ATTENTE", 2950.0)
+        create_dossier("SUCCESS", 3100.0),
+        create_dossier("DECLINED", 2500.0),
+        create_dossier("PENDING", 2950.0),
     ]
-
-    resultat = calculer_metriques(dossiers)
-
-    assert resultat["revenus_simules"] == 3100.0
-    assert resultat["panier_moyen"] == 3100.0
+    result = calculate_metrics(dossiers)
+    assert result["simulated_revenue"] == 3100.0
+    assert result["average_order_value"] == 3100.0
 
 
-# ============================================================
-# 12. ARRONDI DES INDICATEURS
-# ============================================================
-
-def test_arrondi_indicateurs():
-
+def test_rounding_metrics():
     dossiers = [
-        creer_dossier("RÉUSSI", 2890.0),
-        creer_dossier("REFUSÉ"),
-        creer_dossier("REFUSÉ")
+        create_dossier("SUCCESS", 2890.0),
+        create_dossier("DECLINED"),
+        create_dossier("DECLINED"),
     ]
-
-    resultat = calculer_metriques(dossiers)
-
-    assert resultat["taux_conversion_pourcentage"] == 33.33
-    assert resultat["taux_refus_pourcentage"] == 66.67
-    assert resultat["taux_reussite_pourcentage"] == 33.33
+    result = calculate_metrics(dossiers)
+    assert result["conversion_percent"] == 33.33
+    assert result["decline_percent"] == 66.67
+    assert result["success_percent"] == 33.33

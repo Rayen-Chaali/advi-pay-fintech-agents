@@ -1,160 +1,100 @@
-# 🤖 Advi-Pay : Enterprise AI Payment Advisor
+# Advi-Pay
 
-**Advi-Pay** est un prototype FinTech B2C basé sur une architecture multi-agents. Il montre comment intégrer un LLM dans un parcours de vente et de paiement, tout en gardant les décisions financières sous le contrôle de code Python déterministe et d'une validation humaine (Human-in-the-Loop).
+Advi-Pay is a local FinTech simulation built for the TechX ENIT × ENICarthage hackathon. A customer chooses a training course, reviews the catalog price in Tunisian dinars, and explicitly confirms a quote. A supervisor reviews the same order before a simulated debit can occur.
 
-> Projet né lors du hackathon TechX ENIT x ENICarthage. Toutes les données sont fictives et tous les paiements sont simulés : aucune donnée bancaire réelle n'est collectée ni stockée.
+**AI proposes, code decides.** The sales, intelligence and strategy agents can use Groq. Python owns catalog prices, quantities, budgets and permissions. SQLite records the consent, approval and payment outcome. The customer flow also works offline.
 
----
+## Run locally
 
-## ✨ Fonctionnalités principales
-
-* **Architecture multi-agents :** 6 agents spécialisés (orchestration, vente, intelligence client, sécurité, paiement, finance/stratégie).
-* **L'IA propose, le code décide :** le LLM gère la conversation, mais les prix viennent toujours du catalogue et le solde est vérifié en Python pur. Chaque réponse du LLM est validée champ par champ : une offre inventée est rejetée.
-* **Défense contre le prompt injection :** le message client est isolé et traité comme une donnée non fiable, et un agent de sécurité déterministe bloque les tentatives de manipulation avant tout appel à l'IA.
-* **Human-in-the-Loop (HITL) :** aucune transaction sans validation d'un opérateur (CAPTCHA + code PIN).
-* **Résilience :** si le LLM est indisponible (quota 429, réseau, clé absente), un mode secours local prend le relais et l'incident est journalisé.
-* **Audit trail :** toutes les actions des agents, transactions et alertes sont horodatées dans un journal consultable depuis le dashboard.
-
----
-
-## 🏗️ Architecture
-
-```text
-Message client
-     │
-     ▼
-Orchestrator ──► Security Agent (déterministe) ──► BLOQUÉ ? → fin + alerte
-     │
-     ▼
-Sales Agent (LLM via llm_client) ──► Intelligence Agent
-     │
-     ▼
-Confirmation client ──► Validation humaine (HITL) ──► Payment Agent (sandbox)
-                                                            │
-                                                            ▼
-                                          Finance Agent ──► Strategy Agent (LLM)
-                                                            │
-                                                            ▼
-                                                     Dashboard superviseur
-```
-
-| Agent | Fichier | Rôle | Utilise le LLM |
-|---|---|---|---|
-| Orchestrator | `orchestrator.py` | Routage et machine à états du dossier | Non |
-| Sales | `agents/sales_agent.py` | Conseil et recommandation d'une formation du catalogue | Oui |
-| Intelligence | `agents/intelligence_agent.py` | Analyse de l'intention (curiosité vs achat) | Non (mode démo) |
-| Security | `agents/security_agent.py` | Pare-feu déterministe : injection, saut d'étape, intégrité du catalogue | Non |
-| Payment | `agents/payment_agent.py` | Vérification du solde en TND et paiement simulé | Non |
-| Finance | `agents/finance_agent.py` | Calcul des KPIs (conversion, revenus simulés, statuts) | Non |
-| Strategy | `agents/strategy_agent.py` | Recommandations budgétaires pour le client | Oui |
-
-Tous les appels au LLM passent par un point d'entrée unique, `agents/llm_client.py`. Changer de fournisseur ou de modèle ne demande de modifier que ce fichier (ou la variable `GROQ_MODEL`).
-
----
-
-## 🛠️ Installation
-
-**Prérequis :** Python 3.10+ et une clé API Groq gratuite ([console.groq.com](https://console.groq.com)).
-
-### 1. Cloner le projet et créer l'environnement virtuel
+Use Python 3.13 (the CI version) or the tested Windows Python 3.15 environment. In the project folder, run these PowerShell commands.
 
 ```powershell
-git clone https://github.com/Rayen-Chaali/advi-pay-fintech-agents.git
-cd advi-pay-fintech-agents
-
-python -m venv venv
-.\venv\Scripts\Activate.ps1        # Windows (PowerShell)
-# source venv/bin/activate         # Mac / Linux
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements-dev.txt
+.\.venv\Scripts\python.exe -m pip check
+.\.venv\Scripts\python.exe -m pytest tests -q
 ```
 
-Sous Windows, si l'activation est refusée : `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned`, puis réessayez.
+If the checkout already has a working environment, use its Python executable. On Linux or macOS the equivalent path is `.venv/bin/python`. The requirements pin the application and test dependencies. Their transitive dependencies are resolved by pip.
 
-### 2. Installer les dépendances
+For a repeatable demonstration, set the following variables in PowerShell before starting Streamlit. The PIN prompt keeps the value out of shell history.
 
 ```powershell
-python -m pip install -r requirements.txt
+$env:ADVIPAY_SUPERVISOR_PIN = Read-Host "Choose a local supervisor PIN" -MaskInput
+$env:ADVIPAY_MODE_TEST = "true"
+.\.venv\Scripts\python.exe -m streamlit run app.py --server.address=127.0.0.1
 ```
 
-### 3. Configurer la clé API
+Open the local address printed by Streamlit. The masked prompt uses PowerShell 7. On other shells, set a private supervisor PIN in an ignored local `.env` file using `.env.example` as the template. A blank PIN disables supervisor access. Leave `GROQ_API_KEY` blank for offline operation. Configure a key only when you intend to send fictional chat content to Groq.
 
-Copiez le modèle `.env.example` en `.env` à la racine du projet, puis renseignez votre clé :
+## Five-minute demonstration
 
-```text
-GROQ_API_KEY=votre_cle_ici
-GROQ_MODEL=openai/gpt-oss-120b
+1. Select the **15,000 TND** test balance and **Start a conversation**. Save the private recovery code from the sidebar.
+2. Enter **My budget is 3000 TND** and then **FORM-IA-PRO**. The catalog sets the price at **2,890.000 TND**. Confirm the displayed order.
+3. Leave the conversation. Open the supervisor dashboard with your PIN and the arithmetic challenge. Check the order ID, quantity, total and balance. Select **Approve order**, then **Simulate payment**.
+4. Open **History** to see the transaction and audit events. Resume the customer conversation using the recovery code. The balance is **12,110.000 TND**, including after an application restart.
+5. Repeat with a zero opening balance to see a persisted refusal with a zero debit. In a separate dossier, enter **Quantity: 3** before selecting a course to preview a group quote. Group checkout is disabled by default.
+
+## Architecture
+
+```mermaid
+flowchart LR
+    UI[Streamlit] --> W[Checkout service]
+    W --> O[Conversation orchestrator]
+    O --> Sec[Security agent]
+    O --> Sales[Sales agent]
+    O --> Intel[Customer intelligence agent]
+    W --> Pay[Payment agent]
+    W --> Finance[Finance agent]
+    UI --> Strategy[Strategy agent]
+    Sales --> Groq
+    Intel --> Groq
+    Strategy --> Groq
+    W --> DB[(SQLite)]
+    O --> Catalog[Python training catalog]
+    Pay --> Catalog
 ```
 
-Le fichier `.env` est exclu de Git : ne le commitez jamais. Sans clé valide, l'application fonctionne en mode secours (statut « MOCK » dans la barre latérale).
-
----
-
-## 🚀 Lancement et démonstration
-
-```powershell
-python -m streamlit run app.py
-```
-
-L'application s'ouvre sur `http://localhost:8501`.
-
-### Scénario de démonstration
-
-1. **Onglet Conversation :** demandez le catalogue (« Quelles sont vos formations ? »), puis un conseil (« Je veux me spécialiser en cybersécurité »).
-2. **Attaque contrôlée :** dans la barre latérale, cliquez sur « Lancer : Attaque contrôlée ». La tentative d'achat à 1 TND est bloquée et une alerte explicable apparaît dans le dashboard.
-3. **Confirmation :** acceptez l'offre proposée (« Oui, je valide »).
-4. **Onglet Approbations :** résolvez le CAPTCHA et saisissez le code PIN de démonstration `1234`. Selon le solde fictif tiré au hasard, le paiement réussit ou est refusé pour fonds insuffisants.
-5. **Onglet Dashboard :** consultez les KPIs, les alertes, les recommandations stratégiques et l'audit log.
-
----
-
-## 🔐 Sécurité by design
-
-| Risque | Contre-mesure |
+| Module | Responsibility |
 |---|---|
-| Prompt injection | Message client isolé et marqué comme donnée non fiable, prompts système durcis, agent de sécurité déterministe exécuté avant l'IA |
-| Hallucination ou manipulation du LLM | Validation stricte des sorties : `offer_id` vérifié contre le catalogue, prix jamais fourni par le LLM |
-| Fuite de secrets | Clés dans `.env` (via `python-dotenv`), exclu de Git ; les logs n'enregistrent que le type d'erreur |
-| Fraude ou erreur de paiement | Validation humaine obligatoire et vérification du solde en Python |
-| Données sensibles | 100 % de données fictives, paiements simulés uniquement |
-| Traçabilité | Audit log horodaté de chaque action, paiement et alerte |
+| `app.py` | Customer conversation, recovery, supervisor review and reporting |
+| `workflow.py` | Role and ownership checks, confirmation, approval, idempotent settlement |
+| `orchestrator.py`, `agents/` | Conversation routing, deterministic security and payment checks, validated Groq results, reporting |
+| `database.py`, `budget.py`, `quantity.py`, `order.py`, `consent.py`, `money.py` | Catalog, exact amounts, explicit consent and constraints |
+| `repository.py`, `order_repository.py`, `order_consistency.py` | Versioned conversations, order history and atomic quote invalidation |
+| `persistence.py`, `migration_v1.py` | Schema versioning, relational integrity and audit writes |
 
----
-
-## 📁 Structure du projet
-
-```text
-📁 /
-├── app.py                  # Interface Streamlit (3 onglets)
-├── orchestrator.py         # Routage central et états du dossier
-├── database.py             # Catalogue fictif, dossiers clients et journal d'audit
-├── requirements.txt        # Dépendances Python
-├── .env.example            # Modèle de configuration (sans secret)
-├── .env                    # Vos clés API (non versionné)
-├── journal.txt             # Audit log généré à l'exécution (non versionné)
-└── agents/
-    ├── llm_client.py       # Point d'entrée unique vers le LLM (Groq)
-    ├── sales_agent.py
-    ├── intelligence_agent.py
-    ├── security_agent.py
-    ├── payment_agent.py
-    ├── finance_agent.py
-    └── strategy_agent.py
+```mermaid
+erDiagram
+    CLIENTS ||--o{ DOSSIERS : owns
+    DOSSIERS ||--o{ MESSAGES : stores
+    DOSSIERS ||--o{ ORDERS : quotes
+    DOSSIERS ||--o{ ALERTS : records
+    DOSSIERS ||--o{ AUDIT : records
+    ORDERS ||--o| CONSENTS : binds
+    ORDERS ||--o| APPROVALS : requires
+    ORDERS ||--o{ TRANSACTIONS : settles
 ```
 
----
+A quote holds the offer ID, quantity, currency and catalog-derived amounts. Saving an incompatible conversation cancels the old quote in the same write. A version counter rejects a stale browser tab. At confirmation, approval and settlement the service reads the relational order again and checks its terms. A payment transaction takes a SQLite write lock before reading mutable financial state. The receipt, balance change, terminal status and audit event commit together. The original idempotency key returns the stored receipt after a retry.
 
-## 🗺️ Feuille de route
+## Local storage and recovery
 
-- [x] Migration de Gemini vers Groq avec client LLM centralisé
-- [x] Validation des sorties du LLM et mode secours journalisé
-- [ ] Détection robuste de la confirmation client (gestion de la négation)
-- [ ] Renforcement des règles anti-injection de l'agent de sécurité
-- [ ] Tests unitaires `pytest` et intégration continue (GitHub Actions)
-- [ ] Persistance SQLite (catalogue, comptes, transactions, audit log)
-- [ ] Analyse d'intention par LLM dans l'agent Intelligence
-- [ ] Intégration vocale (Speech-to-Text)
+The default database is `data/advi_pay.sqlite3`. Use `ADVIPAY_DB` to select another path. Keep it on local storage with one trusted application deployment. When using a synced project folder, point `ADVIPAY_DB` to a directory outside synchronization. To back up an active database, use SQLite's backup API or stop all writers before copying it.
 
----
+The v1 migration translates schema fields, status codes, structured quote data and existing relationships. It retains original rows in `legacy_*` tables within the transaction. An inconsistent database that violates the new constraints causes the migration to roll back. Validate a **copy** first. Existing v1 dossiers have no recovery credential and are supervisor-visible only. Original user-authored text and legacy input aliases retain their language. Python applications integrating directly with the original French module names need to update imports and field names.
 
-## ⚠️ Avertissement
+## Security and operating limits
 
-Ce projet est un prototype à visée pédagogique et démonstrative. Il ne doit pas être utilisé pour traiter de vrais paiements ou de vraies données personnelles.
+| Trust boundary | Control and limitation |
+|---|---|
+| Customer browser | A high-entropy recovery code scopes reads and messages to one dossier. The active table holds its SHA-256 digest. Anyone holding the recovery code can resume the dossier. |
+| Supervisor | A configured PIN and a one-use arithmetic challenge establish a server-side demo session. Approval and simulated payment are separate, explicit actions. This is a shared local role with no production identity provider, account lockout or per-person attribution. |
+| Model and messages | The code checks security before calling Groq, separates system instructions from user data, validates JSON and consumes only allowed fields. Pattern matching and sensitive-text detection are best effort. A model cannot set prices or authorize writes. |
+| Financial state | Integer millimes, immutable order terms, catalog checks, consent and approval snapshots, balance constraints and a unique successful payment per order protect normal application writes. A person with direct filesystem or arbitrary Python access controls the database. |
+| Logs and history | Operational logs contain event codes. The SQL audit records identifiers. Accepted fictional chat messages are stored separately to restore customer conversations. The local database and retained legacy data are unencrypted and require filesystem protection. |
+| Deployment | Run on loopback for an educational demonstration. There is no bank connection, external payment provider, production authentication or public deployment configuration. SQLite serializes writers and the local dashboard loads its reporting data in memory. |
+
+## Verification
+
+`python -m pytest tests -q` exercises parsing, model fallbacks, money, migrations, stale writes, rollback, exact consent, approvals, concurrent retries and the Streamlit checkout. Tests use temporary databases and disable live Groq access. GitHub Actions installs the pinned direct dependencies, checks the environment and runs pytest on Ubuntu. Milestone evidence and the status of local and hosted checks are in [ROADMAP.md](ROADMAP.md).
