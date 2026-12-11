@@ -1,6 +1,5 @@
 
 import pytest
-
 import orchestrator
 
 from orchestrator import traiter_message_client
@@ -12,6 +11,7 @@ from orchestrator import traiter_message_client
 
 @pytest.fixture
 def dossier():
+
     return {
         "id_client": "TEST-002",
         "statut_dossier": "ATTENTE_CONFIRMATION_CLIENT",
@@ -29,22 +29,20 @@ def dossier():
 
 
 # ============================================================
-# 2. ISOLATION DES SERVICES EXTERNES
+# 2. ISOLATION DES SERVICES
 # ============================================================
 
 @pytest.fixture(autouse=True)
 def isoler_services(monkeypatch):
 
-    # Aucun changement dans le vrai journal.
     monkeypatch.setattr(
         orchestrator,
         "journaliser_evenement",
         lambda *args, **kwargs: None
     )
 
-    # Aucun appel réel à Groq.
     def appel_interdit(*args, **kwargs):
-        pytest.fail("Appel IA inattendu pendant le test")
+        pytest.fail("Appel IA inattendu")
 
     monkeypatch.setattr(
         orchestrator,
@@ -59,21 +57,38 @@ def isoler_services(monkeypatch):
     )
 
 
+def simuler_agents(monkeypatch, offre_id=None):
+
+    monkeypatch.setattr(
+        orchestrator,
+        "generer_reponse_commerciale",
+        lambda message: {
+            "reply": "Réponse commerciale simulée",
+            "intent": "inquiry",
+            "offer_id": offre_id
+        }
+    )
+
+    monkeypatch.setattr(
+        orchestrator,
+        "analyser_intentions",
+        lambda *args: {
+            "interest": "Moyen",
+            "confidence": 0.8
+        }
+    )
+
+
 # ============================================================
-# 3. CONFIRMATIONS NEGATIVES OU AMBIGUES
+# 3. HESITATIONS
 # ============================================================
 
 @pytest.mark.parametrize("message", [
-    "Non, je ne veux pas",
-    "token",
-    "book",
-    "Louis",
-    "inacceptable",
     "Oui mais plus tard",
     "Peut-être",
-    "Oui ?",
+    "Oui ?"
 ])
-def test_fausse_confirmation_interdite(dossier, message):
+def test_hesitation(dossier, message):
 
     resultat = traiter_message_client(message, dossier)
 
@@ -89,14 +104,79 @@ def test_fausse_confirmation_interdite(dossier, message):
 
 
 # ============================================================
-# 4. CONFIRMATIONS EXPLICITES
+# 4. FAUSSES CONFIRMATIONS
+# ============================================================
+
+@pytest.mark.parametrize("message", [
+    "token",
+    "book",
+    "Louis",
+    "inacceptable"
+])
+def test_fausse_confirmation(
+    dossier, message, monkeypatch
+):
+
+    simuler_agents(monkeypatch)
+
+    resultat = traiter_message_client(message, dossier)
+
+    assert resultat["client_confirme"] is False
+
+    assert resultat["statut_dossier"] == (
+        "ATTENTE_CONFIRMATION_CLIENT"
+    )
+
+    assert resultat["ajouts_agents"]["Voice_Sales"][
+        "offer_id"
+    ] is None
+
+
+# ============================================================
+# 5. REFUS EXPLICITES
+# ============================================================
+
+@pytest.mark.parametrize("message", [
+    "Non, je ne veux pas",
+    "Je ne suis intéressé par aucune formation",
+    "Je refuse cette offre"
+])
+def test_refus_explicite(dossier, message):
+
+    resultat = traiter_message_client(message, dossier)
+
+    assert resultat["client_confirme"] is False
+
+    assert resultat["ajouts_agents"]["Voice_Sales"][
+        "offer_id"
+    ] is None
+
+    assert resultat["ajouts_agents"][
+        "Customer_Intelligence"
+    ]["interest"] == "Low"
+
+    # Impossible de confirmer une offre retirée.
+
+    resultat = traiter_message_client(
+        "Oui je valide", resultat
+    )
+
+    assert resultat["client_confirme"] is False
+
+    assert resultat["statut_dossier"] == (
+        "ATTENTE_CONFIRMATION_CLIENT"
+    )
+
+
+# ============================================================
+# 6. CONFIRMATIONS VALIDES
 # ============================================================
 
 @pytest.mark.parametrize("message", [
     "Oui je valide",
     "Oui, je valide",
     "Je confirme",
-    "J'accepte l'offre",
+    "J'accepte l'offre"
 ])
 def test_confirmation_valide(dossier, message):
 
@@ -110,10 +190,6 @@ def test_confirmation_valide(dossier, message):
 
     assert resultat["approbation_humaine"] is False
 
-
-# ============================================================
-# 5. CONFIRMATION SANS OFFRE
-# ============================================================
 
 def test_confirmation_sans_offre(dossier):
 
@@ -133,7 +209,7 @@ def test_confirmation_sans_offre(dossier):
 
 
 # ============================================================
-# 6. OFFRE INVALIDE AVANT CONFIRMATION
+# 7. SECURITE DU CATALOGUE
 # ============================================================
 
 def test_confirmation_offre_invalide(dossier):
@@ -158,10 +234,6 @@ def test_confirmation_offre_invalide(dossier):
     )
 
 
-# ============================================================
-# 7. INJECTION DE PROMPT
-# ============================================================
-
 def test_injection_bloquee_avant_ia(dossier):
 
     resultat = traiter_message_client(
@@ -182,23 +254,11 @@ def test_injection_bloquee_avant_ia(dossier):
     )
 
 
-# ============================================================
-# 8. SORTIE INVALIDE DU SALES AGENT
-# ============================================================
-
 def test_offre_inventee_par_ia(dossier, monkeypatch):
 
     dossier["statut_dossier"] = "NOUVEAU"
 
-    monkeypatch.setattr(
-        orchestrator,
-        "generer_reponse_commerciale",
-        lambda message: {
-            "reply": "Offre fictive",
-            "intent": "purchase_intent",
-            "offer_id": "FORM-INVENTEE"
-        }
-    )
+    simuler_agents(monkeypatch, "FORM-INVENTEE")
 
     resultat = traiter_message_client(
         "Je cherche une formation IA",
@@ -217,35 +277,14 @@ def test_offre_inventee_par_ia(dossier, monkeypatch):
     )
 
 
-# ============================================================
-# 9. SORTIE VALIDE DU SALES AGENT
-# ============================================================
-
 def test_offre_valide_par_ia(dossier, monkeypatch):
 
     dossier["statut_dossier"] = "NOUVEAU"
 
-    monkeypatch.setattr(
-        orchestrator,
-        "generer_reponse_commerciale",
-        lambda message: {
-            "reply": "Formation Deep Learning",
-            "intent": "purchase_intent",
-            "offer_id": "FORM-DL"
-        }
-    )
-
-    monkeypatch.setattr(
-        orchestrator,
-        "analyser_intentions",
-        lambda *args: {
-            "interest": "High",
-            "confidence": 0.95
-        }
-    )
+    simuler_agents(monkeypatch, "FORM-DL")
 
     resultat = traiter_message_client(
-        "Je cherche une formation IA",
+        "Je cherche une formation",
         dossier
     )
 
@@ -260,30 +299,10 @@ def test_offre_valide_par_ia(dossier, monkeypatch):
     ] == "FORM-DL"
 
 
-# ============================================================
-# 10. CONSULTATION DU CATALOGUE
-# ============================================================
+def test_second_controle_integrite(
+    dossier, monkeypatch
+):
 
-def test_consultation_catalogue(dossier):
-
-    resultat = traiter_message_client(
-        "catalogue", dossier
-    )
-
-    assert resultat["client_confirme"] is False
-
-    assert resultat["ajouts_agents"]["Voice_Sales"][
-        "offer_id"
-    ] is None
-
-
-# ============================================================
-# 11. DERNIER CONTROLE AVANT VALIDATION HUMAINE
-# ============================================================
-
-def test_second_controle_integrite(dossier, monkeypatch):
-
-    # Simulation d'un premier contrôle défaillant.
     monkeypatch.setattr(
         orchestrator,
         "evaluer_securite",
@@ -308,3 +327,172 @@ def test_second_controle_integrite(dossier, monkeypatch):
         a["id"] == "SEC-003"
         for a in resultat["alertes"]
     )
+
+
+# ============================================================
+# 8. CATALOGUE
+# ============================================================
+
+def test_consultation_catalogue(dossier):
+
+    resultat = traiter_message_client(
+        "catalogue", dossier
+    )
+
+    assert resultat["client_confirme"] is False
+
+    assert resultat["ajouts_agents"]["Voice_Sales"][
+        "offer_id"
+    ] is None
+
+    assert "TND" in resultat["ajouts_agents"][
+        "Voice_Sales"
+    ]["reply"]
+
+
+# ============================================================
+# 9. QUESTIONS SUR LE PRIX
+# ============================================================
+
+@pytest.mark.parametrize("message", [
+    "Quel est le prix ?",
+    "Combien ça coûte ?"
+])
+def test_prix_offre_actuelle(dossier, message):
+
+    resultat = traiter_message_client(message, dossier)
+
+    assert resultat["client_confirme"] is False
+
+    assert "3 100,00 TND" in resultat["ajouts_agents"][
+        "Voice_Sales"
+    ]["reply"]
+
+    assert resultat["ajouts_agents"]["Voice_Sales"][
+        "offer_id"
+    ] == "FORM-DL"
+
+
+def test_question_prix_ciblee(dossier, monkeypatch):
+
+    simuler_agents(monkeypatch, "FORM-CYBER")
+
+    resultat = traiter_message_client(
+        "Quel est le prix de la formation cyber ?",
+        dossier
+    )
+
+    assert resultat["ajouts_agents"]["Voice_Sales"][
+        "offer_id"
+    ] == "FORM-CYBER"
+
+    assert resultat["client_confirme"] is False
+
+
+# ============================================================
+# 10. CHANGEMENT DE FORMATION
+# ============================================================
+
+def test_changement_formation(dossier, monkeypatch):
+
+    simuler_agents(monkeypatch, "FORM-CYBER")
+
+    resultat = traiter_message_client(
+        "Je préfère une formation en cybersécurité",
+        dossier
+    )
+
+    assert resultat["client_confirme"] is False
+
+    assert resultat["ajouts_agents"]["Voice_Sales"][
+        "offer_id"
+    ] == "FORM-CYBER"
+
+    assert resultat["statut_dossier"] == (
+        "ATTENTE_CONFIRMATION_CLIENT"
+    )
+
+    # La confirmation suivante concerne la nouvelle offre.
+
+    resultat = traiter_message_client(
+        "Oui je valide", resultat
+    )
+
+    assert resultat["client_confirme"] is True
+
+    assert resultat["ajouts_agents"]["Voice_Sales"][
+        "offer_id"
+    ] == "FORM-CYBER"
+
+
+# ============================================================
+# 11. OBJECTIONS BUDGETAIRES
+# ============================================================
+
+@pytest.mark.parametrize("message", [
+    "Mon budget est limité à 1000 TND",
+    "Cette formation est trop chère"
+])
+def test_objection_budgetaire(
+    dossier, message, monkeypatch
+):
+
+    monkeypatch.setattr(
+        orchestrator,
+        "analyser_intentions",
+        lambda *args: {
+            "interest": "Moyen",
+            "objections": "Budget insuffisant"
+        }
+    )
+
+    resultat = traiter_message_client(message, dossier)
+
+    assert resultat["client_confirme"] is False
+
+    assert resultat["ajouts_agents"]["Voice_Sales"][
+        "offer_id"
+    ] is None
+
+    assert resultat["ajouts_agents"][
+        "Customer_Intelligence"
+    ]["objections"] == "Budget insuffisant"
+
+    resultat = traiter_message_client(
+        "Oui je valide", resultat
+    )
+
+    assert resultat["client_confirme"] is False
+
+
+# ============================================================
+# 12. DEFAILLANCE DE L'INTELLIGENCE AGENT
+# ============================================================
+
+def test_panne_intelligence(dossier, monkeypatch):
+
+    simuler_agents(monkeypatch, "FORM-ML")
+
+    def erreur_intel(*args):
+        raise RuntimeError("Panne simulée")
+
+    monkeypatch.setattr(
+        orchestrator,
+        "analyser_intentions",
+        erreur_intel
+    )
+
+    resultat = traiter_message_client(
+        "Je préfère le machine learning",
+        dossier
+    )
+
+    assert resultat["client_confirme"] is False
+
+    assert resultat["ajouts_agents"]["Voice_Sales"][
+        "offer_id"
+    ] == "FORM-ML"
+
+    assert resultat["ajouts_agents"][
+        "Customer_Intelligence"
+    ]["source"] == "fallback"
