@@ -1,5 +1,5 @@
 
-name: Advi-Pay - Automated Tests
+name: Advi-Pay CI
 
 on:
   push:
@@ -11,7 +11,7 @@ permissions:
 
 jobs:
   tests:
-    name: Security and Orchestrator Tests
+    name: Automated Security and Integration Tests
     runs-on: ubuntu-latest
     timeout-minutes: 10
 
@@ -22,10 +22,11 @@ jobs:
           persist-credentials: false
 
       - name: Set up Python
-        uses: actions/setup-python@v6
+        uses: actions/setup-python@v7
         with:
-          python-version: '3.13'
-          cache: 'pip'
+          python-version: "3.13"
+          cache: pip
+          cache-dependency-path: requirements.txt
 
       - name: Install dependencies
         run: |
@@ -34,4 +35,4 @@ jobs:
           python -m pip install pytest
 
       - name: Run automated tests
-        run: python -m pytest tests/ -v
+        run: python -m pytest tests/ -v --tb=short
