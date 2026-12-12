@@ -7,6 +7,20 @@ from database import CATALOG
 CATALOG_JSON = json.dumps(CATALOG, ensure_ascii=False)
 VALID_INTENTS = {"inquiry", "purchase_intent"}
 KEYWORDS = [
+    (
+        r"\b(?:chatbots?|language models?|generative ai|prompt engineering)\b",
+        "FORM-LLM",
+    ),
+    (
+        r"\b(?:computer vision|image recognition|working with images|neural networks?)\b",
+        "FORM-DL",
+    ),
+    (
+        r"\b(?:predictive models?|data science|forecasting|predicting trends)\b",
+        "FORM-ML",
+    ),
+    (r"\b(?:network security|security|defense)\b", "FORM-CYBER"),
+    (r"\b(?:ai agents?|automation|agentic)\b", "FORM-IA-PRO"),
     ("\\bllms?\\b", "FORM-LLM"),
     ("\\bcyber\\w*\\b|\\bs[ée]curit[ée]\\b", "FORM-CYBER"),
     ("\\bmachine learning\\b|\\bml\\b", "FORM-ML"),
@@ -56,11 +70,15 @@ def identify_reference(message):
 
 def build_reply(offer_id):
     if not isinstance(offer_id, str) or offer_id not in CATALOG:
-        return "I can help you choose a course.\n\nWould you like the catalog, or do you have a subject in mind?"
+        return "What would you like to build or learn? Try “a chatbot”, “image recognition” or “AI agents”. I can also compare prices or work with a total budget."
     offer = CATALOG[offer_id]
     name = offer["name"]
     price = format_price(offer["price"])
-    return f"Suggested course\n\n- **Course** {name}\n- **Reference** {offer_id}\n- **List price** {price}\n\nThe price covers one registration.\n\nFor a group, enter the number of registrations, for example “Quantity: 3”.\n\nYou can specify your maximum budget in TND.\n\nWould you like to confirm this offer?"
+    return (
+        f"**{name}** matches that subject. One registration costs **{price}**.\n\n"
+        "You can compare alternatives or review the quote below. "
+        "For a team estimate, enter the number of seats, for example “Quantity: 3”."
+    )
 
 
 def _fallback(message):

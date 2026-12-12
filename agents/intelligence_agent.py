@@ -1,5 +1,6 @@
 import json
 import math
+import re
 
 from agents.llm_client import call_llm_json
 from database import log_event
@@ -88,10 +89,37 @@ def normalize_response(response_json):
     return result
 
 
+def offline_intent(message):
+    """Record explicit signals without retaining customer text or inferring consent."""
+    result = fallback_mock_intel()
+    if not isinstance(message, str):
+        return result
+    text = message.strip().casefold()
+    if re.search(
+        r"\b(?:too expensive|too much|cannot afford|can't afford|over my budget)\b",
+        text,
+    ):
+        result.update(
+            source="local_rule",
+            objections="Cost",
+            need_summary="Customer raised a price concern.",
+        )
+    elif re.match(
+        r"^(?:i am interested in|i'm interested in|i want to learn|i want to build)\s+\w",
+        text,
+    ):
+        result.update(
+            source="local_rule",
+            interest="Medium",
+            need_summary="Customer expressed a learning goal.",
+        )
+    return result
+
+
 def analyze_intent(original_message, sales_reply):
     if OFFLINE_MODE:
         log_event("INTELLIGENCE_FALLBACK", "Offline mode enabled.")
-        return fallback_mock_intel()
+        return offline_intent(original_message)
     user_content = json.dumps(
         {"customer_message": original_message, "sales_reply": sales_reply},
         ensure_ascii=False,
@@ -102,7 +130,7 @@ def analyze_intent(original_message, sales_reply):
     valid, reason = validate_intelligence(response)
     if not valid:
         log_event("INTELLIGENCE_FALLBACK", reason)
-        return fallback_mock_intel()
+        return offline_intent(original_message)
     result = normalize_response(response)
     log_event("INTELLIGENCE_ANALYSIS", "Groq analysis validated.")
     return result

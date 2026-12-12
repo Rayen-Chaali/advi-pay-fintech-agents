@@ -19,6 +19,7 @@ from order import build_order
 from order_consistency import has_commitment
 from persistence import audit, open_connection
 from repository import DOSSIER_QUERY, Repository, new_id, validate_id
+from verification import VerificationChallenge
 
 TEST_BALANCES = (15000, 5000, 3500, 2000, 0)
 OPEN = {"NEW", "AWAITING_CUSTOMER_CONFIRMATION"}
@@ -37,26 +38,18 @@ def _digest(value: str) -> str:
 
 @dataclass(frozen=True, repr=False)
 class Supervisor:
-    """Server-side session issued after PIN and arithmetic verification."""
+    """Server-side session issued after PIN and human verification."""
 
     credential: str
 
 
-class Challenge:
-    def __init__(self):
-        self.left = 1 + secrets.randbelow(9)
-        self.right = 1 + secrets.randbelow(9)
-        self.used = False
-
-    def authenticate(self, pin: str, answer: int) -> Supervisor:
-        if self.used:
-            raise PermissionError("Expired challenge")
-        self.used = True
+class Challenge(VerificationChallenge):
+    def authenticate(self, pin: str, answer: str) -> Supervisor:
+        verified = self.consume(answer)
         expected = os.getenv("ADVIPAY_SUPERVISOR_PIN")
         if (
             not expected
-            or type(answer) is not int
-            or answer != self.left + self.right
+            or not verified
             or not isinstance(pin, str)
             or not secrets.compare_digest(_digest(pin), _digest(expected))
         ):
@@ -403,7 +396,7 @@ class Checkout:
             transactions = [
                 dict(row)
                 for row in conn.execute("""
-                SELECT t.transaction_id,t.processed_at,t.order_id,o.dossier_id,o.quantity,
+                SELECT t.transaction_id,t.processed_at,t.order_id,o.dossier_id,o.quantity,o.offer_id,
                        t.status,t.debit_millimes,t.decline_reason
                 FROM transactions t JOIN orders o USING(order_id) ORDER BY t.rowid DESC""")
             ]

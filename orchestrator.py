@@ -6,7 +6,18 @@ from agents.sales_agent import format_price, generate_sales_reply
 from agents.security_agent import assess_security, check_offer, normalize_text
 from budget import parse_budget
 from consent import confirm_order, explicit_group_confirmation
+from course_guidance import (
+    BUDGET_QUESTIONS,
+    CHEAPER,
+    CHECKOUT_QUESTIONS,
+    COURSE_QUESTIONS,
+    LOWEST,
+    guidance,
+    ordinal_choice,
+    previous_options,
+)
 from database import CATALOG, log_event
+from money import millimes_to_tnd
 from order import (
     build_order,
     eligible_offers,
@@ -16,6 +27,7 @@ from order import (
     order_summary,
     parse_order_quantity,
 )
+from team_guidance import ONE_EACH, REVIEW_REQUESTS, selected_limit, team_advice
 
 GROUP_CONFIRMATION_ENABLED = False
 
@@ -132,7 +144,10 @@ def asks_price(message):
 
 
 def mentions_budget_objection(message):
-    if re.search(r"\b(?:too expensive|cheaper|too much)\b", normalize_text(message)):
+    if re.search(
+        r"\b(?:too expensive|cheaper|too much|i can spend|my limit is)\b",
+        normalize_text(message),
+    ):
         return True
     text = normalize_text(message)
     pattern = "\\bbudget\\b|\\btrop cher\\b|\\btrop chere\\b|\\bprix trop eleve\\b|\\bmoins cher\\b|\\bmoins chere\\b"
@@ -260,13 +275,15 @@ def block_invalid_offer(dossier):
     return True
 
 
-def set_local_reply(dossier, response, offer_id=None):
+def set_local_reply(dossier, response, offer_id=None, *, options=None):
     dossier["agent_results"]["Voice_Sales"] = {
         "reply": response,
         "intent": "inquiry",
         "offer_id": offer_id,
         "source": "local",
     }
+    if options:
+        dossier["agent_results"]["Voice_Sales"]["options"] = list(options)
     dossier["customer_confirmed"] = False
     dossier["human_approval"] = False
     dossier.pop("confirmed_order", None)
@@ -310,7 +327,7 @@ def show_catalog(dossier):
             + list_offers(CATALOG)
             + "\n\nWhich subject interests you?"
         )
-    set_local_reply(dossier, response)
+    set_local_reply(dossier, response, options=eligible_catalog(dossier))
     dossier["agent_results"].pop("Customer_Intelligence", None)
     log_event("INFO", "Catalog requested.")
     return dossier
@@ -357,7 +374,13 @@ def process_customer_message(message, dossier):
     dossier["human_approval"] = False
     dossier.pop("confirmed_order", None)
     offer_id = get_valid_offer(dossier)
-    if explicit_confirmation(message) or explicit_group_confirmation(message):
+    text = normalize_text(message).strip(" .!?")
+    sales = dossier["agent_results"].get("Voice_Sales", {})
+    plan = sales.get("team_plan") or {}
+    reviewing_team = plan and not offer_id and text in REVIEW_REQUESTS
+    if not reviewing_team and (
+        explicit_confirmation(message) or explicit_group_confirmation(message)
+    ):
         if block_invalid_offer(dossier):
             return dossier
         if (
@@ -413,24 +436,92 @@ def process_customer_message(message, dossier):
         log_event("CUSTOMER_DECLINED", "Offer withdrawn at customer request.")
         return dossier
     new_budget = parse_budget(message)
+    if plan and not message.rstrip().endswith("?"):
+        limit = selected_limit(text, plan)
+        if limit is not None:
+            new_budget = millimes_to_tnd(limit)
+    if ONE_EACH.fullmatch(text):
+        remember_quantity(dossier, 1)
+    if new_budget is None and dossier.get("clarify_budget"):
+        new_budget = parse_budget(f"Budget: {message}")
     if new_budget is not None:
         remember_budget(dossier, new_budget)
+    advice = team_advice(
+        text,
+        sales,
+        get_budget(dossier),
+        budget_updated=new_budget is not None,
+    )
+    if advice is not None:
+        response, plan = advice
+        available = eligible_catalog(dossier)
+        choices = [code for code in plan.get("review", []) if code in available]
+        set_local_reply(dossier, response, options=choices)
+        dossier["agent_results"]["Voice_Sales"]["team_plan"] = plan
+        refresh_intelligence(dossier, message, response)
+        return dossier
+    if new_budget is not None:
         response = budget_reply(dossier)
-        set_local_reply(dossier, response)
+        set_local_reply(dossier, response, options=eligible_catalog(dossier))
         refresh_intelligence(dossier, message, response)
         return dossier
     new_quantity = parse_order_quantity(message)
     if new_quantity is not None:
         remember_quantity(dossier, new_quantity)
+        if plan and new_quantity > 1:
+            set_local_reply(
+                dossier,
+                f"You entered {new_quantity} registrations. Do you want one seat per course in the team plan, or {new_quantity} seats in a single course? For the second option, select a course below.",
+            )
+            dossier["agent_results"]["Voice_Sales"]["team_plan"] = plan
+            return dossier
         set_local_reply(
             dossier,
             f"Quantity saved **{new_quantity} registration(s)**."
             + "\n\n"
             + budget_reply(dossier),
+            options=eligible_catalog(dossier),
         )
         return dossier
     budget_objection = mentions_budget_objection(message)
     quantity_hint = mentions_quantity(message)
+    offers = eligible_catalog(dossier)
+    previous = previous_options(dossier, offers)
+    index = ordinal_choice(text)
+    selected = None
+    if index is not None:
+        if index >= len(previous):
+            set_local_reply(
+                dossier,
+                "Which course do you mean? Ask me to compare prices for a numbered list.",
+                options=previous,
+            )
+            return dossier
+        selected = previous[index]
+    elif text in BUDGET_QUESTIONS and get_budget(dossier) is None:
+        dossier["clarify_budget"] = True
+        set_local_reply(
+            dossier,
+            "What's your maximum total in TND? For example, “3000 TND”.",
+        )
+        return dossier
+    elif (
+        offers
+        and not quantity_hint
+        and (not budget_objection or text in BUDGET_QUESTIONS | CHEAPER | LOWEST)
+    ):
+        current = (
+            offer_id if offer_id in offers and dossier.get("presented_quote") else None
+        )
+        advice = guidance(text, offers, previous, current)
+        if advice is not None:
+            response, options = advice
+            if current and text in CHECKOUT_QUESTIONS | COURSE_QUESTIONS:
+                dossier["agent_results"]["Voice_Sales"]["reply"] = response
+            else:
+                set_local_reply(dossier, response, options=options)
+            refresh_intelligence(dossier, message, response)
+            return dossier
     if budget_objection or quantity_hint:
         if budget_objection:
             dossier["clarify_budget"] = True
@@ -471,11 +562,11 @@ def process_customer_message(message, dossier):
             dossier, response + "\n\nNo purchase has been confirmed.", eligible_offer
         )
         return dossier
-    if not eligible_catalog(dossier):
+    if not offers:
         set_local_reply(dossier, budget_reply(dossier))
         return dossier
     set_local_reply(dossier, "Reviewing your request.")
-    sales_result = generate_sales_reply(message)
+    sales_result = generate_sales_reply(selected or message)
     dossier["agent_results"]["Voice_Sales"] = sales_result
     if block_invalid_offer(dossier):
         return dossier
@@ -488,6 +579,8 @@ def process_customer_message(message, dossier):
         log_event("OVER_BUDGET", "Incompatible recommendation withdrawn.")
     elif new_offer is not None and get_quantity(dossier) > 1:
         present_group_quote(dossier, new_offer)
+    if plan:
+        dossier["agent_results"]["Voice_Sales"]["team_plan"] = plan
     final_reply = dossier["agent_results"]["Voice_Sales"]["reply"]
     refresh_intelligence(dossier, message, final_reply)
     dossier["customer_confirmed"] = False

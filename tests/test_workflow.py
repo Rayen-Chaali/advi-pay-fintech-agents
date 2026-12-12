@@ -21,7 +21,7 @@ def checkout(tmp_path):
 def supervisor(monkeypatch):
     monkeypatch.setenv("ADVIPAY_SUPERVISOR_PIN", "test-pin")
     challenge = Challenge()
-    return challenge.authenticate("test-pin", challenge.left + challenge.right)
+    return challenge.authenticate("test-pin", challenge.code)
 
 
 def sql(checkout, statement, values=()):
@@ -219,7 +219,7 @@ def test_customer_isolation_and_roles(checkout, supervisor):
 
 def test_pin_and_challenge(monkeypatch):
     challenge = Challenge()
-    answer = challenge.left + challenge.right
+    answer = challenge.code
     with pytest.raises(PermissionError):
         challenge.authenticate("", answer)
     monkeypatch.setenv("ADVIPAY_SUPERVISOR_PIN", "mock")
@@ -299,3 +299,85 @@ def test_llm_cannot_approve_or_price(checkout, monkeypatch):
     assert dossier["presented_quote"]["total_tnd"] == "2950.0"
     assert "Payment complete" not in json.dumps(dossier, default=str)
     assert not sql(checkout, "SELECT * FROM approvals")
+
+
+def test_visual_challenge_expiry_and_replay(monkeypatch):
+    import verification
+
+    monkeypatch.setenv("ADVIPAY_SUPERVISOR_PIN", "mock")
+    challenge = Challenge()
+    challenge.authenticate("mock", challenge.code.lower())
+    with pytest.raises(PermissionError):
+        challenge.authenticate("mock", challenge.code)
+    expired = Challenge()
+    monkeypatch.setattr(verification, "monotonic", lambda: expired.expires_at)
+    with pytest.raises(PermissionError):
+        expired.authenticate("mock", expired.code)
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {},
+        {"success": False},
+        {"hostname": "wrong.invalid"},
+        {"action": "other"},
+        {"cdata": "wrong"},
+    ],
+)
+def test_turnstile_server_validation(monkeypatch, change):
+    from io import BytesIO
+    from urllib.parse import parse_qs
+
+    import verification
+
+    monkeypatch.setenv("ADVIPAY_VERIFICATION", "turnstile")
+    monkeypatch.setenv("ADVIPAY_SUPERVISOR_PIN", "mock")
+    monkeypatch.setenv("TURNSTILE_SECRET_KEY", "synthetic-key")
+    monkeypatch.setenv("TURNSTILE_SITE_KEY", "public-test")
+    monkeypatch.setenv("TURNSTILE_HOSTNAME", "example.test")
+    challenge = Challenge()
+
+    def siteverify(url, data, timeout):
+        assert url == "https://challenges.cloudflare.com/turnstile/v0/siteverify"
+        assert timeout == 5 and parse_qs(data.decode()) == {
+            "secret": ["synthetic-key"],
+            "response": ["token"],
+        }
+        reply = {
+            "success": True,
+            "hostname": "example.test",
+            "action": "supervisor_login",
+            "cdata": challenge.nonce,
+            **change,
+        }
+        return BytesIO(json.dumps(reply).encode())
+
+    monkeypatch.setattr(verification, "urlopen", siteverify)
+    if change:
+        with pytest.raises(PermissionError):
+            challenge.authenticate("mock", "token")
+    else:
+        assert isinstance(challenge.authenticate("mock", "token"), Supervisor)
+    with pytest.raises(PermissionError):
+        challenge.authenticate("mock", "token")
+
+
+def test_turnstile_unavailable_fails_closed(monkeypatch):
+    import verification
+
+    monkeypatch.setenv("ADVIPAY_VERIFICATION", "turnstile")
+    monkeypatch.setenv("ADVIPAY_SUPERVISOR_PIN", "mock")
+    monkeypatch.delenv("TURNSTILE_SECRET_KEY", raising=False)
+    assert not verification.configured()
+    with pytest.raises(PermissionError):
+        Challenge().authenticate("mock", "token")
+    for key in ("TURNSTILE_SITE_KEY", "TURNSTILE_SECRET_KEY", "TURNSTILE_HOSTNAME"):
+        monkeypatch.setenv(key, "synthetic")
+
+    def offline(*args, **kwargs):
+        raise TimeoutError
+
+    monkeypatch.setattr(verification, "urlopen", offline)
+    with pytest.raises(PermissionError):
+        Challenge().authenticate("mock", "token")

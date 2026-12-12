@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-labelledby="brand">
+  <title id="brand">Advi-Pay</title>
+  <rect width="64" height="64" rx="16" fill="#1045B8"/>
+  <path d="M7 50 25 14a6 6 0 0 1 11 0l7 14-7 7-5.5-12L18 50Z" fill="#FFFFFF"/>
+  <path d="m43 37 6 13H38l-2-5Z" fill="#58DBFF"/>
+  <path d="m23 40 6-6 5 5 17-18 6 6-23 24Z" fill="#FFAB18"/>
+</svg>

@@ -9,7 +9,7 @@ def parse_budget(message):
     text = normalize_text(message)
     pattern = "(?:mon )?budget(?: maximum|maximal)?(?: est)?(?: limite a| de| a)?\\s*:?\\s*(\\d{1,9}|\\d{1,3}(?: \\d{3}){1,2})(,\\d{1,3})?\\s*(?:tnd|dt|dinars?)[.!]?"
     english = re.fullmatch(
-        r"(?:my )?(?:maximum )?budget(?: is)?\s*:?\s*(\d{1,9}(?:\.\d{1,3})?)\s*(?:tnd|dt|dinars?)[.!]?",
+        r"(?:(?:my )?(?:maximum )?budget(?: is)?|i can spend(?: up to)?|my limit is)\s*:?\s*(\d{1,9}(?:\.\d{1,3})?)\s*(?:tnd|dt|dinars?)[.!]?",
         text,
     )
     if english:

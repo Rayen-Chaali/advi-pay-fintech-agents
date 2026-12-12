@@ -7,3 +7,4 @@ def offline_environment(monkeypatch):
     monkeypatch.delenv("ADVIPAY_SUPERVISOR_PIN", raising=False)
     monkeypatch.setenv("PYTHON_DOTENV_DISABLED", "1")
     monkeypatch.setenv("ADVIPAY_MODE_TEST", "true")
+    monkeypatch.setenv("ADVIPAY_VERIFICATION", "offline")
