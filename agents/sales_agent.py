@@ -81,6 +81,58 @@ def build_reply(offer_id):
     )
 
 
+# Advisory-only recovery for visual descriptions and common course-name typos.
+# These rules run only after existing exact keyword matching fails.
+VISUAL_ACTION = re.compile(
+    r"\b(?:recogni[sz](?:e|ing)|detect(?:ing)?|identif(?:y|ying)|classif(?:y|ying))\b"
+)
+VISUAL_MEDIA = re.compile(r"\b(?:images?|photos?|photographs?|pictures?)\b")
+FUZZY_TOPICS = {
+    ("machine", "learning"): "FORM-ML",
+    ("deep", "learning"): "FORM-DL",
+    ("computer", "vision"): "FORM-DL",
+}
+
+
+def _near_word(word, expected):
+    """Allow one insertion, deletion, substitution or adjacent transposition."""
+    if word == expected:
+        return True
+    if min(len(word), len(expected)) < 4:
+        return False
+    if abs(len(word) - len(expected)) > 1:
+        return False
+    if len(word) == len(expected):
+        differences = [i for i, (a, b) in enumerate(zip(word, expected)) if a != b]
+        if len(differences) == 1:
+            return True
+        return (
+            len(differences) == 2
+            and differences[1] == differences[0] + 1
+            and word[differences[0]] == expected[differences[1]]
+            and word[differences[1]] == expected[differences[0]]
+        )
+    shorter, longer = sorted((word, expected), key=len)
+    return any(longer[:i] + longer[i + 1:] == shorter for i in range(len(longer)))
+
+
+def _recover_topic(text):
+    # Never infer a financial instruction, and abstain if topics conflict.
+    candidates = set()
+    for sentence in re.split(r"[.!?;\n]", text):
+        if VISUAL_ACTION.search(sentence) and VISUAL_MEDIA.search(sentence):
+            candidates.add("FORM-DL")
+    for match in re.finditer(r"(?=\b([a-z]+)[ \t-]+([a-z]+)\b)", text):
+        first, second = match.groups()
+        for (left, right), code in FUZZY_TOPICS.items():
+            if _near_word(first, left) and _near_word(second, right):
+                candidates.add(code)
+    if len(candidates) != 1:
+        return None
+    code = next(iter(candidates))
+    return code if code in CATALOG else None
+
+
 def _fallback(message):
     if not isinstance(message, str):
         return {"intent": "inquiry", "offer_id": None}
@@ -97,7 +149,7 @@ def _fallback(message):
         if re.search(pattern, text):
             if code in CATALOG:
                 return {"intent": "inquiry", "offer_id": code}
-    return {"intent": "inquiry", "offer_id": None}
+    return {"intent": "inquiry", "offer_id": _recover_topic(text)}
 
 
 def generate_sales_reply(message):

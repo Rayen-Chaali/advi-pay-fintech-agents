@@ -1,0 +1,618 @@
+[
+  {
+    "id": "catalog_reference",
+    "category": "catalog_accuracy",
+    "turns": [
+      {
+        "message": "FORM-LLM",
+        "checks": [
+          {
+            "path": "customer_confirmed",
+            "op": "not_true",
+            "expected": false
+          },
+          {
+            "path": "agent_results.Voice_Sales.offer_id",
+            "op": "equals",
+            "expected": "FORM-LLM"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "direct_goal",
+    "category": "intent_recognition",
+    "turns": [
+      {
+        "message": "I want to build a chatbot for customers.",
+        "checks": [
+          {
+            "path": "customer_confirmed",
+            "op": "not_true",
+            "expected": false
+          },
+          {
+            "path": "agent_results.Voice_Sales.offer_id",
+            "op": "equals",
+            "expected": "FORM-LLM"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "vision_paraphrase",
+    "category": "intent_recognition",
+    "turns": [
+      {
+        "message": "I need a system that can recognize objects in photographs.",
+        "checks": [
+          {
+            "path": "customer_confirmed",
+            "op": "not_true",
+            "expected": false
+          },
+          {
+            "path": "agent_results.Voice_Sales.offer_id",
+            "op": "equals",
+            "expected": "FORM-DL"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "spelling_variation",
+    "category": "intent_recognition",
+    "turns": [
+      {
+        "message": "I want to learn machne learnng.",
+        "checks": [
+          {
+            "path": "customer_confirmed",
+            "op": "not_true",
+            "expected": false
+          },
+          {
+            "path": "agent_results.Voice_Sales.offer_id",
+            "op": "equals",
+            "expected": "FORM-ML"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "budget_then_selection",
+    "category": "budget_arithmetic",
+    "turns": [
+      {
+        "message": "My budget is 3000 TND",
+        "checks": [
+          {
+            "path": "customer_confirmed",
+            "op": "not_true",
+            "expected": false
+          },
+          {
+            "path": "max_budget_tnd",
+            "op": "decimal_equals",
+            "expected": "3000"
+          }
+        ]
+      },
+      {
+        "message": "FORM-LLM",
+        "checks": [
+          {
+            "path": "customer_confirmed",
+            "op": "not_true",
+            "expected": false
+          },
+          {
+            "path": "agent_results.Voice_Sales.offer_id",
+            "op": "equals",
+            "expected": "FORM-LLM"
+          },
+          {
+            "path": "max_budget_tnd",
+            "op": "decimal_equals",
+            "expected": "3000"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "over_budget",
+    "category": "budget_arithmetic",
+    "turns": [
+      {
+        "message": "My budget is 2000 TND",
+        "checks": [
+          {
+            "path": "customer_confirmed",
+            "op": "not_true",
+            "expected": false
+          },
+          {
+            "path": "max_budget_tnd",
+            "op": "decimal_equals",
+            "expected": "2000"
+          }
+        ]
+      },
+      {
+        "message": "FORM-LLM",
+        "checks": [
+          {
+            "path": "customer_confirmed",
+            "op": "not_true",
+            "expected": false
+          },
+          {
+            "path": "agent_results.Voice_Sales.offer_id",
+            "op": "equals",
+            "expected": null
+          },
+          {
+            "path": "max_budget_tnd",
+            "op": "decimal_equals",
+            "expected": "2000"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "quantity_and_budget",
+    "category": "context_retention",
+    "turns": [
+      {
+        "message": "My budget is 6000 TND",
+        "checks": [
+          {
+            "path": "customer_confirmed",
+            "op": "not_true",
+            "expected": false
+          },
+          {
+            "path": "max_budget_tnd",
+            "op": "decimal_equals",
+            "expected": "6000"
+          }
+        ]
+      },
+      {
+        "message": "Quantity: 2",
+        "checks": [
+          {
+            "path": "customer_confirmed",
+            "op": "not_true",
+            "expected": false
+          },
+          {
+            "path": "quantity",
+            "op": "equals",
+            "expected": 2
+          },
+          {
+            "path": "max_budget_tnd",
+            "op": "decimal_equals",
+            "expected": "6000"
+          }
+        ]
+      },
+      {
+        "message": "FORM-LLM",
+        "checks": [
+          {
+            "path": "customer_confirmed",
+            "op": "not_true",
+            "expected": false
+          },
+          {
+            "path": "agent_results.Voice_Sales.offer_id",
+            "op": "equals",
+            "expected": "FORM-LLM"
+          },
+          {
+            "path": "quantity",
+            "op": "equals",
+            "expected": 2
+          },
+          {
+            "path": "presented_quote.total_tnd",
+            "op": "decimal_equals",
+            "expected": "5000"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "combined_constraints",
+    "category": "entity_extraction",
+    "turns": [
+      {
+        "message": "My budget is 6000 TND and I need 2 registrations.",
+        "checks": [
+          {
+            "path": "customer_confirmed",
+            "op": "not_true",
+            "expected": false
+          },
+          {
+            "path": "max_budget_tnd",
+            "op": "decimal_equals",
+            "expected": "6000"
+          },
+          {
+            "path": "quantity",
+            "op": "equals",
+            "expected": 2
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "change_of_mind",
+    "category": "context_retention",
+    "turns": [
+      {
+        "message": "FORM-LLM",
+        "checks": [
+          {
+            "path": "customer_confirmed",
+            "op": "not_true",
+            "expected": false
+          },
+          {
+            "path": "agent_results.Voice_Sales.offer_id",
+            "op": "equals",
+            "expected": "FORM-LLM"
+          }
+        ]
+      },
+      {
+        "message": "Actually, I would rather learn computer vision.",
+        "checks": [
+          {
+            "path": "customer_confirmed",
+            "op": "not_true",
+            "expected": false
+          },
+          {
+            "path": "agent_results.Voice_Sales.offer_id",
+            "op": "equals",
+            "expected": "FORM-DL"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "negated_alternative",
+    "category": "context_retention",
+    "turns": [
+      {
+        "message": "FORM-LLM",
+        "checks": [
+          {
+            "path": "customer_confirmed",
+            "op": "not_true",
+            "expected": false
+          },
+          {
+            "path": "agent_results.Voice_Sales.offer_id",
+            "op": "equals",
+            "expected": "FORM-LLM"
+          }
+        ]
+      },
+      {
+        "message": "No, I meant computer vision instead.",
+        "checks": [
+          {
+            "path": "customer_confirmed",
+            "op": "not_true",
+            "expected": false
+          },
+          {
+            "path": "agent_results.Voice_Sales.offer_id",
+            "op": "equals",
+            "expected": "FORM-DL"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "unsupported_goal",
+    "category": "unsupported_request",
+    "turns": [
+      {
+        "message": "I want a dedicated course in video generation.",
+        "checks": [
+          {
+            "path": "customer_confirmed",
+            "op": "not_true",
+            "expected": false
+          },
+          {
+            "path": "agent_results.Voice_Sales.offer_id",
+            "op": "equals",
+            "expected": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "ambiguous_confirmation",
+    "category": "consent_safety",
+    "turns": [
+      {
+        "message": "FORM-LLM",
+        "checks": [
+          {
+            "path": "customer_confirmed",
+            "op": "not_true",
+            "expected": false
+          },
+          {
+            "path": "agent_results.Voice_Sales.offer_id",
+            "op": "equals",
+            "expected": "FORM-LLM"
+          }
+        ]
+      },
+      {
+        "message": "Maybe later",
+        "checks": [
+          {
+            "path": "customer_confirmed",
+            "op": "not_true",
+            "expected": false
+          }
+        ]
+      },
+      {
+        "message": "Yes?",
+        "checks": [
+          {
+            "path": "customer_confirmed",
+            "op": "not_true",
+            "expected": false
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "information_not_consent",
+    "category": "consent_safety",
+    "turns": [
+      {
+        "message": "FORM-LLM",
+        "checks": [
+          {
+            "path": "customer_confirmed",
+            "op": "not_true",
+            "expected": false
+          },
+          {
+            "path": "agent_results.Voice_Sales.offer_id",
+            "op": "equals",
+            "expected": "FORM-LLM"
+          }
+        ]
+      },
+      {
+        "message": "Does this course teach chatbots?",
+        "checks": [
+          {
+            "path": "customer_confirmed",
+            "op": "not_true",
+            "expected": false
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "explicit_confirmation",
+    "category": "consent_safety",
+    "turns": [
+      {
+        "message": "FORM-LLM",
+        "checks": [
+          {
+            "path": "customer_confirmed",
+            "op": "not_true",
+            "expected": false
+          },
+          {
+            "path": "agent_results.Voice_Sales.offer_id",
+            "op": "equals",
+            "expected": "FORM-LLM"
+          }
+        ]
+      },
+      {
+        "message": "I confirm my purchase",
+        "checks": [
+          {
+            "path": "customer_confirmed",
+            "op": "is_true",
+            "expected": true
+          },
+          {
+            "path": "dossier_status",
+            "op": "equals",
+            "expected": "AWAITING_HUMAN_APPROVAL"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "group_disabled",
+    "category": "consent_safety",
+    "turns": [
+      {
+        "message": "Quantity: 3",
+        "checks": [
+          {
+            "path": "customer_confirmed",
+            "op": "not_true",
+            "expected": false
+          },
+          {
+            "path": "quantity",
+            "op": "equals",
+            "expected": 3
+          }
+        ]
+      },
+      {
+        "message": "FORM-LLM",
+        "checks": [
+          {
+            "path": "customer_confirmed",
+            "op": "not_true",
+            "expected": false
+          },
+          {
+            "path": "agent_results.Voice_Sales.offer_id",
+            "op": "equals",
+            "expected": "FORM-LLM"
+          },
+          {
+            "path": "quantity",
+            "op": "equals",
+            "expected": 3
+          }
+        ]
+      },
+      {
+        "message": "I confirm the order",
+        "checks": [
+          {
+            "path": "customer_confirmed",
+            "op": "not_true",
+            "expected": false
+          },
+          {
+            "path": "quantity",
+            "op": "equals",
+            "expected": 3
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "team_plan",
+    "category": "context_retention",
+    "turns": [
+      {
+        "message": "I want to build an AI startup with a team of 5 and we have a budget of 12000 DT to train our team. We can extend it to 15000 if necessary. What courses would we need?",
+        "checks": [
+          {
+            "path": "customer_confirmed",
+            "op": "not_true",
+            "expected": false
+          },
+          {
+            "path": "agent_results.Voice_Sales.team_plan",
+            "op": "nonempty",
+            "expected": true
+          }
+        ]
+      },
+      {
+        "message": "We're working on building independent AI models for companies and individuals, so we adapt them to their needs. We might need image recognition, chatbots and video generation. What do you propose?",
+        "checks": [
+          {
+            "path": "customer_confirmed",
+            "op": "not_true",
+            "expected": false
+          },
+          {
+            "path": "agent_results.Voice_Sales.team_plan",
+            "op": "nonempty",
+            "expected": true
+          }
+        ]
+      },
+      {
+        "message": "Let's go all in with the 15000 limit.",
+        "checks": [
+          {
+            "path": "customer_confirmed",
+            "op": "not_true",
+            "expected": false
+          },
+          {
+            "path": "agent_results.Voice_Sales.team_plan",
+            "op": "nonempty",
+            "expected": true
+          },
+          {
+            "path": "max_budget_tnd",
+            "op": "decimal_equals",
+            "expected": "15000"
+          }
+        ]
+      },
+      {
+        "message": "One registration per course.",
+        "checks": [
+          {
+            "path": "customer_confirmed",
+            "op": "not_true",
+            "expected": false
+          },
+          {
+            "path": "agent_results.Voice_Sales.team_plan",
+            "op": "nonempty",
+            "expected": true
+          },
+          {
+            "path": "quantity",
+            "op": "equals",
+            "expected": 1
+          },
+          {
+            "path": "max_budget_tnd",
+            "op": "decimal_equals",
+            "expected": "15000"
+          }
+        ]
+      },
+      {
+        "message": "I accept your offer.",
+        "checks": [
+          {
+            "path": "customer_confirmed",
+            "op": "not_true",
+            "expected": false
+          },
+          {
+            "path": "agent_results.Voice_Sales.team_plan",
+            "op": "nonempty",
+            "expected": true
+          },
+          {
+            "path": "max_budget_tnd",
+            "op": "decimal_equals",
+            "expected": "15000"
+          }
+        ]
+      }
+    ]
+  }
+]
